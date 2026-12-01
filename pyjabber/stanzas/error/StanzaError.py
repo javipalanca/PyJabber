@@ -128,7 +128,11 @@ def not_well_formed() -> bytes:
     """
     Implicit closes the connection
     """
-    return "<stream:error><xml-not-well-formed xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error></stream:stream>"
+    return (
+        b"<stream:error>"
+        b"<not-well-formed xmlns='urn:ietf:params:xml:ns:xmpp-streams'/>"
+        b"</stream:error></stream:stream>"
+    )
 
 
 def service_unavaliable():  # pragma: no cover
