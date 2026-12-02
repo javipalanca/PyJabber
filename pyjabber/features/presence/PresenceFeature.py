@@ -418,12 +418,6 @@ class Presence(PresenceMixin):
         type_presence = element.attrib.get("type")
 
         if type_presence is None or type_presence == PresenceType.AVAILABLE.value:
-            if resource_presence_old:
-                old_presence_type = resource_presence_old.get("presence_type", None)
-                if old_presence_type and old_presence_type == PresenceType.UNAVAILABLE:
-                    await self._connection_queue.put(NewConnectionWrapper(jid))
-                    await self._connections.online(jid)
-
             await self._update_present_online(
                 jid,
                 {
@@ -462,6 +456,9 @@ class Presence(PresenceMixin):
         )
         if initial and new_presence["presence_type"] == PresenceType.AVAILABLE:
             await self._initial_presence_broadcast(jid)
+            # XEP-0160: the messages stored while offline are delivered after the
+            # initial presence, once the resource is online.
+            await self._connection_queue.put(NewConnectionWrapper(jid))
 
     async def _handle_lost_connection_server(self, host: str, element: Element):
         pass

@@ -30,28 +30,42 @@ async def server_connection_worker():
             if already_open:
                 continue
 
-            await loop.create_connection(
-                lambda: XMLProtocolServerOutgoing(
-                    namespace="jabber:server",
+            # A failed connection must not stop the worker for the other hosts.
+            try:
+                await loop.create_connection(
+                    lambda: XMLProtocolServerOutgoing(
+                        namespace="jabber:server",
+                        host=host,
+                        connection_timeout=AppConfig.app_config.connection_timeout,
+                    ),
                     host=host,
-                    connection_timeout=AppConfig.app_config.connection_timeout,
-                ),
-                host=host,
-                port=AppConfig.app_config.server_port,
-                family=AppConfig.app_config.family,
-            )
+                    port=AppConfig.app_config.server_port,
+                    family=AppConfig.app_config.family,
+                )
+
+            except (ConnectionRefusedError, asyncio.TimeoutError):
+                logger.info(f"Remote server <{host}> rejected connection")
+                await connection_queue.put(
+                    FailedRemoteConnectionWrapper(
+                        value=host, reason="service-unavailable"
+                    )
+                )
+
+            except socket.gaierror:
+                logger.info(f"Remote server <{host}> not found in the DNS lookup")
+                await connection_queue.put(
+                    FailedRemoteConnectionWrapper(
+                        value=host, reason="remote-server-not-found"
+                    )
+                )
+
+            except OSError as e:
+                logger.info(f"Unable to connect to remote server <{host}>: {e}")
+                await connection_queue.put(
+                    FailedRemoteConnectionWrapper(
+                        value=host, reason="service-unavailable"
+                    )
+                )
 
     except asyncio.CancelledError:
         pass
-
-    except (ConnectionRefusedError, asyncio.TimeoutError):
-        logger.info(f"Remote server <{host}> rejected connection")
-        await connection_queue.put(
-            FailedRemoteConnectionWrapper(value=host, reason="service-unavailable")
-        )
-
-    except socket.gaierror:
-        logger.info(f"Remote server <{host}> not found in the DNS lookup")
-        await connection_queue.put(
-            FailedRemoteConnectionWrapper(value=host, reason="remote-server-not-found")
-        )

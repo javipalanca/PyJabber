@@ -8,7 +8,6 @@ from pyjabber import AppConfig
 from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.network.ConnectionManager import ConnectionManager
 from pyjabber.plugins.PluginManager import PluginManager
-from pyjabber.queues.NewConnection import NewConnectionWrapper
 from pyjabber.queues.PendingMessage import PendingMessageWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.stream.JID import JID
@@ -38,7 +37,6 @@ class StanzaHandler:
         self._jid = await self._connections.get_jid(self._peername)
         if self._jid:
             self._pluginManager = PluginManager(self._jid)
-            get_queue(QueueName.CONNECTIONS).put_nowait(NewConnectionWrapper(self._jid))
 
     async def feed(self, element: ET.Element):
         try:
