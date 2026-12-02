@@ -117,7 +117,9 @@ config_defaults = load_config()
 @click.option(
     "--message_persistence",
     is_flag=True,
-    help="Keep the unsent messages in memory waiting for the receiver client to connect",
+    help=(
+        "Keep the unsent messages in memory waiting for the receiver client to connect"
+    ),
 )
 @click.option(
     "--cert_path", type=str, default=None, help="Path to the certificate files"
@@ -149,7 +151,9 @@ def main(
 ):
     if database_purge and not force:
         click.confirm(
-            "The <database_purge> flag is present. This means that ALL INFORMATION stored will be DELETED from the db file. This action is irreversible. Do you want to keep the execution?",
+            "The <database_purge> flag is present. This means that ALL INFORMATION "
+            "stored will be DELETED from the db file. This action is irreversible. "
+            "Do you want to keep the execution?",
             abort=True,
         )
 
@@ -171,7 +175,10 @@ def main(
     logger.add(
         sys.stderr,
         enqueue=True,
-        format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> - <level>{level}: {message}</level>",
+        format=(
+            "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> - "
+            "<level>{level}: {message}</level>"
+        ),
         level=verbosity,
     )
 

@@ -73,9 +73,7 @@ async def queue_worker():
 
                 else:
                     host = result.value
-                    transport = await connection_manager.get_server_transport_host(
-                        host
-                    )
+                    transport = await connection_manager.get_server_transport_host(host)
                     if transport and host in remote_pending_stanzas:
                         for _, stanza_bytes in remote_pending_stanzas.pop(host):
                             transport.write(stanza_bytes)

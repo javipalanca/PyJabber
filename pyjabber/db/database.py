@@ -19,7 +19,8 @@ class DB:
     def connection() -> sqlalchemy.Connection:  # pragma: no cover
         """
         Returns an already crafted connection with the db.
-        It takes the parameters from the protocols class instance (i.e., DB path | DB in memory)
+        It takes the parameters from the server configuration
+        (i.e., DB path | DB in memory)
         """
         return DB._engine.connect()
 
@@ -27,7 +28,8 @@ class DB:
     async def connection_async() -> AsyncConnection:  # pragma: no cover
         """
         Returns an already crafted connection with the db.
-        It takes the parameters from the protocols class instance (i.e., DB path | DB in memory)
+        It takes the parameters from the server configuration
+        (i.e., DB path | DB in memory)
         """
         return DB._engine.connect()
 
@@ -49,7 +51,8 @@ class DB:
     async def setup_database() -> AsyncEngine:
         """
         Initialize the db that will be used in the protocols session.
-        It can be adjusted by the parameters passed in the Server constructor, as it will be
+        It can be adjusted by the parameters passed in the Server constructor,
+        as it will be
         read via the metadata class
         :return: SQLAlchemy Engine
         """

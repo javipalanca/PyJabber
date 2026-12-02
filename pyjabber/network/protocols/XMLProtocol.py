@@ -84,14 +84,15 @@ class XMLProtocol(asyncio.Protocol):
 
     def connection_made(self, transport):
         """
-        Called when a client or another protocols opens a TCP connection to the protocols
+        Called when a client or another server opens a TCP connection
 
         :param transport: The transport object for the connection
         :type transport: asyncio.Transport
         """
         self._peer = transport.get_extra_info("peername")
         logger.info(
-            f"{'Server c' if self._server_incoming else 'C'}onnection from <{self._peer}>"
+            f"{'Server c' if self._server_incoming else 'C'}onnection "
+            f"from <{self._peer}>"
         )
 
         if self._connection_timeout:
@@ -132,7 +133,7 @@ class XMLProtocol(asyncio.Protocol):
 
     def connection_lost(self, exc):
         """
-        Called when a client or another protocols closes a TCP connection to the protocols
+        Called when a client or another server closes a TCP connection
 
         :param exc: Exception that caused the connection to close
         :type exc: Exception
