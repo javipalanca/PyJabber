@@ -195,6 +195,10 @@ async def test_certificates_without_client_auth_do_not_federate(
         alice.send_message(mto=f"bob@{B}", mbody="hello?", mtype="chat")
         error = await alice.next_message(type="error")
         assert error["error"]["condition"] == "service-unavailable"
-        assert "unsuitable certificate purpose" in server_b.log()
+        # "unsupported ..." with OpenSSL 1.1, "unsuitable ..." with OpenSSL 3
+        log = server_b.log()
+        assert "unsuitable certificate purpose" in log or (
+            "unsupported certificate purpose" in log
+        )
     finally:
         await alice.stop()

@@ -179,7 +179,8 @@ The logs of both servers tell why a federation fails:
 
 ``certificate verify failed: unsuitable certificate purpose``
     The certificate of the server that opened the connection has no ``clientAuth``
-    usage (see the note above).
+    usage (see the note above). With OpenSSL 1.1 the message is ``unsupported
+    certificate purpose``.
 
 ``certificate verify failed: Hostname mismatch``
     The certificate of the remote server is not valid for its domain.
