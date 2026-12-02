@@ -213,3 +213,87 @@ async def test_jid_of_a_closed_connection_is_still_known_once(monkeypatch):
     await cm.close(peer)
     assert await cm.get_jid(peer) == A1
     assert await cm.get_jid(peer) is None
+
+
+# --- subscriptions (RFC 6121 §3), with the real roster ------------------------------
+
+
+@pytest.fixture
+async def subs(setup, monkeypatch):
+    from pyjabber.plugins.roster.Roster import Roster
+
+    monkeypatch.setattr(Roster, "_roster_in_memory", {})
+    a, b = client(A1), client(B1)
+    service = setup({}, [a, b])
+    roster = Roster()
+    await roster.start()
+    monkeypatch.setattr(service, "_roster", roster)
+    return service, roster, a, b
+
+
+def sub(type_, to, id_="s1"):
+    return ET.fromstring(
+        f"<presence xmlns='jabber:client' type='{type_}' to='{to}' id='{id_}'/>"
+    )
+
+
+async def item(roster, owner, contact):
+    found = await roster.search_contact(JID(owner), contact)
+    return found and {k: v for k, v in found[1].attrib.items() if k != "jid"}
+
+
+async def test_subscription_request_and_approval(subs):
+    service, roster, a, b = subs
+    await service.feed(B1, presence())
+
+    await service.feed(A1, sub("subscribe", "b@localhost"))
+    assert ("a@localhost", "subscribe") in sent(b)
+    assert await item(roster, "a@localhost", "b@localhost") == {
+        "subscription": "none",
+        "ask": "subscribe",
+    }
+
+    a.transport.write.reset_mock()
+    await service.feed(B1, sub("subscribed", "a@localhost"))
+    assert await item(roster, "a@localhost", "b@localhost") == {"subscription": "to"}
+    assert await item(roster, "b@localhost", "a@localhost") == {"subscription": "from"}
+    # approval followed by the presence of b
+    assert sent(a) == [("b@localhost", "subscribed"), (str(B1), "available")]
+
+    # asking again once subscribed: answered directly
+    response = await service.feed(A1, sub("subscribe", "b@localhost"))
+    assert ET.fromstring(response).attrib["type"] == "subscribed"
+
+
+async def test_denied_request_clears_the_pending_state(subs):
+    service, roster, a, b = subs
+    await service.feed(A1, sub("subscribe", "b@localhost"))
+    await service.feed(B1, sub("unsubscribed", "a@localhost"))
+
+    assert await item(roster, "a@localhost", "b@localhost") == {"subscription": "none"}
+    assert ("b@localhost", "unsubscribed") in sent(a)
+
+
+async def test_unsubscribe(subs):
+    service, roster, a, b = subs
+    await service.feed(A1, sub("subscribe", "b@localhost"))
+    await service.feed(B1, sub("subscribed", "a@localhost"))
+    b.transport.write.reset_mock()
+
+    await service.feed(A1, sub("unsubscribe", "b@localhost"))
+
+    assert await item(roster, "a@localhost", "b@localhost") == {"subscription": "none"}
+    assert await item(roster, "b@localhost", "a@localhost") == {"subscription": "none"}
+    assert sent(b) == [("a@localhost", "unsubscribe")]
+
+
+async def test_subscription_request_to_an_offline_contact(subs):
+    service, roster, a, b = subs
+    service._connections.clients.remove(b)
+    await service.feed(A1, sub("subscribe", "b@localhost"))
+    assert await service._get_pending_list(B1) != []
+
+    service._connections.clients.append(b)
+    await service.feed(B1, presence())
+    assert ("a@localhost", "subscribe") in sent(b)
+    assert await service._get_pending_list(B1) == []

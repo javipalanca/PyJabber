@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from xml.etree.ElementTree import Element, SubElement
 
 import pytest
@@ -7,57 +7,86 @@ from pyjabber.plugins.PluginManager import PluginManager
 from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.JID import JID
 
+MODULE = "pyjabber.plugins.PluginManager"
+
 
 @pytest.fixture
-def setup():
+def manager():
     with (
-        patch("pyjabber.plugins.PluginManager.Disco"),
-        patch("pyjabber.plugins.PluginManager.PubSub"),
-        patch("pyjabber.plugins.PluginManager.Roster"),
-        patch("pyjabber.plugins.PluginManager.Ping"),
-        patch("pyjabber.plugins.PluginManager.metadata") as mock_meta,
+        patch(f"{MODULE}.Disco"),
+        patch(f"{MODULE}.PubSub"),
+        patch(f"{MODULE}.Roster"),
+        patch(f"{MODULE}.Ping") as ping,
+        patch(f"{MODULE}.HTTPFieldUpload"),
+        patch(f"{MODULE}.RPC"),
+        patch(f"{MODULE}.AppConfig") as mock_config,
     ):
-        mock_meta.PLUGINS = [
+        ping.feed = AsyncMock(return_value=b"pong")
+        mock_config.app_config.plugins = [
             "http://jabber.org/protocol/pubsub",
             "http://jabber.org/protocol/disco#info",
         ]
-
-        yield PluginManager(JID("example@domain.com"))
-
-
-def test_plugin_manager_initialization(setup):
-    manager = setup
-    assert "jabber:iq:roster" in manager._plugins
-    assert "urn:xmpp:ping" in manager._plugins
-    assert isinstance(manager._plugins["jabber:iq:roster"], object)
-    assert isinstance(manager._plugins["urn:xmpp:ping"], object)
+        yield PluginManager(JID("example@localhost/r1"))
 
 
-def test_feed_with_known_plugin(setup):
-    manager = setup
-    element = Element("iq", {"type": "set"})
+def test_plugins_enabled_by_configuration(manager):
+    assert {
+        "jabber:iq:roster",
+        "urn:xmpp:ping",
+        "http://jabber.org/protocol/disco*",
+        "http://jabber.org/protocol/pubsub*",
+    } <= set(manager._plugins)
+
+    with patch(f"{MODULE}.AppConfig") as mock_config:
+        mock_config.app_config.plugins = []
+        plain = PluginManager(JID("example@localhost/r1"))
+    assert not any("protocol" in ns for ns in plain._plugins)
+
+
+async def test_feed_with_known_plugin(manager):
+    element = Element("iq", {"type": "get"})
     SubElement(element, "{urn:xmpp:ping}ping")
 
-    manager.feed(element)
+    assert await manager.feed(element) == b"pong"
+    manager._plugins["urn:xmpp:ping"].feed.assert_awaited_once_with(
+        JID("example@localhost/r1"), element
+    )
 
-    assert manager._plugins["urn:xmpp:ping"].feed.called
+
+async def test_feed_with_a_namespace_variant(manager):
+    pubsub = manager._plugins["http://jabber.org/protocol/pubsub*"]
+    pubsub.feed = AsyncMock(return_value=b"ok")
+    element = Element("iq", {"type": "set"})
+    SubElement(element, "{http://jabber.org/protocol/pubsub#owner}pubsub")
+
+    assert await manager.feed(element) == b"ok"
 
 
-def test_feed_with_unknown_plugin(setup):
-    manager = setup
-
+async def test_feed_with_unknown_plugin(manager):
     element = Element("iq", {"type": "get"})
     SubElement(element, "{jabber:iq:unknown}query")
-    result = manager.feed(element)
+
+    result = await manager.feed(element)
     assert result == SE.feature_not_implemented("query", "jabber:iq:unknown")
 
 
-def test_feed_with_no_child(setup):
-    manager = setup
+@pytest.mark.parametrize(
+    "attrib,expected", [({"type": "result"}, None), ({}, SE.bad_request())]
+)
+async def test_feed_with_no_child(manager, attrib, expected):
+    assert await manager.feed(Element("iq", attrib)) == expected
 
-    # Crear un elemento de prueba para el plugin Roster
-    element = Element("iq", {"type": "result"})
 
-    # No debería llamar a ningún plugin ni lanzar excepciones
-    result = manager.feed(element)
-    assert result is None
+def test_disco_without_pubsub_does_not_enable_pubsub():
+    with (
+        patch(f"{MODULE}.Disco"),
+        patch(f"{MODULE}.Roster"),
+        patch(f"{MODULE}.HTTPFieldUpload"),
+        patch(f"{MODULE}.RPC"),
+        patch(f"{MODULE}.PubSub") as pubsub,
+        patch(f"{MODULE}.AppConfig") as mock_config,
+    ):
+        mock_config.app_config.plugins = ["http://jabber.org/protocol/disco#items"]
+        manager = PluginManager(MagicMock())
+    pubsub.assert_not_called()
+    assert "http://jabber.org/protocol/disco*" in manager._plugins

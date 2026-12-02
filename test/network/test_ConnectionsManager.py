@@ -1,366 +1,163 @@
-from asyncio import Transport
-from unittest.mock import MagicMock, patch
+"""Registry of client and server connections."""
+
+from unittest.mock import MagicMock
 
 import pytest
-from loguru import logger
 
-from pyjabber.network.ConnectionManager import ConnectionManager
+from pyjabber.network.ConnectionManager import Client, ConnectionManager, Server
 from pyjabber.stream.JID import JID
+
+PEER = ("127.0.0.1", 12345)
+PEER2 = ("127.0.0.1", 12346)
+PEER3 = ("127.0.0.1", 12347)
 
 
 @pytest.fixture
-def connections_manager():
-    with patch("pyjabber.network.ConnectionManager.logger") as mock_logger:
-        yield ConnectionManager(), mock_logger
+def cm(monkeypatch):
+    # class-level state: isolate every test
+    for name in (
+        "_peerList",
+        "_remoteList",
+        "_remoteIncomingList",
+        "_orphan_jids",
+        "_orphan_hosts",
+    ):
+        monkeypatch.setattr(ConnectionManager, name, {})
+    return ConnectionManager()
 
 
-@pytest.fixture(autouse=True)
-def cleanup(connections_manager):
-    connections_manager, _ = connections_manager
-    connections_manager.peerList.clear()
-
-
-@pytest.fixture(autouse=True)
-def setup_logging(caplog):
-    logger.remove()
-    logger.add(caplog.handler, level="ERROR")
-
-
-def test_connection(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection(peer)
-    assert peer in connections_manager._peerList
-    assert connections_manager._peerList[peer] == (None, None, [False])
-
-
-def test_disconnection(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection(peer)
-    connections_manager.disconnection(peer)
-    assert peer not in connections_manager._peerList
-
-
-def test_online(connections_manager):
-    jid_1 = JID("demo@host/res1")
-    jid_2 = JID("demo@host/res2")
-    jid_3 = JID("demo@host/res3")
-    connections_manager, _ = connections_manager
-    connections_manager._peerList = {
-        ("127.0.0.1", 12345): (jid_1, MagicMock(), [True]),
-        ("127.0.0.1", 12346): (jid_2, MagicMock(), [True]),
-        ("127.0.0.1", 12347): (jid_3, MagicMock(), [False]),
-    }
-    connections_manager.online(jid_1)
-    connections_manager.online(jid_2, False)
-    connections_manager.online(jid_3)
-
-    assert connections_manager._peerList[("127.0.0.1", 12345)][2][0] is True
-    assert connections_manager._peerList[("127.0.0.1", 12346)][2][0] is False
-    assert connections_manager._peerList[("127.0.0.1", 12347)][2][0] is True
-
-
-def test_get_users_connected(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection(peer)
-    users_connected = connections_manager.peerList
-    assert users_connected == {peer: (None, None, [False])}
-
-
-def test_close(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    mock_transport = MagicMock()
-    connections_manager._peerList = {
-        ("127.0.0.1", 12345): (JID("demo@localhost"), mock_transport, [True]),
-    }
-    connections_manager.disconnection = MagicMock()
-
-    connections_manager.close(peer)
-    connections_manager.disconnection.assert_called()
-    mock_transport.write.assert_called_with("</stream:stream>".encode())
-
-    connections_manager.close(("127.0.0.1", 54321))
-    mock_logger.error.assert_called_with(
-        f"{('127.0.0.1', 54321)} not present in the online list"
-    )
-
-
-def test_get_buffer(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    jid = JID("user@localhost")
-    transport = MagicMock(spec=Transport)
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    buffer = connections_manager.get_transport(jid)
-    assert buffer[0][1] == transport
-    assert buffer[0][0] == jid
-
-
-def test_get_buffer_with_resource(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    jid = JID("user@localhost/1234")
-    transport = MagicMock(spec=Transport)
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    buffer = connections_manager.get_transport(jid)
-    assert buffer[0][1] == transport
-    assert buffer[0][0] == jid
-
-
-def test_get_buffer_online(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    jid = JID("user@localhost")
-    transport = MagicMock(spec=Transport)
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-
-    connections_manager.online(jid)
-    buffer = connections_manager.get_transport_online(jid)
-
-    assert buffer[0][0] == jid
-    assert buffer[0][1] == transport
-    assert buffer[0][2] is True
-
-    connections_manager.online(jid, False)
-
-    buffer = connections_manager.get_transport_online(jid)
-
-    assert len(buffer) == 0
-
-
-def test_get_buffer_online_with_resource(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    jid = JID("user@localhost/res1")
-    transport = MagicMock(spec=Transport)
-    connections_manager._peerList = {peer: (jid, transport, [True])}
-
-    buffer = connections_manager.get_transport_online(jid)
-
-    assert buffer[0][0] == jid
-    assert buffer[0][1] == transport
-    assert buffer[0][2] is True
-
-    connections_manager.online(jid, False)
-
-    buffer = connections_manager.get_transport_online(jid)
-
-    assert len(buffer) == 0
-
-
-def test_update_buffer_peer(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
+async def test_connection_and_close(cm):
     transport = MagicMock()
-    jid = JID("demo@localhost")
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    new_transport = MagicMock
-    connections_manager.update_buffer(peer=peer, new_transport=new_transport)
-    assert connections_manager._peerList[peer][1] == new_transport
-    assert connections_manager._peerList[peer][0] == jid
-    assert connections_manager._peerList[peer][2] == [False]
+    await cm.connection(PEER, transport)
+    assert cm._peerList[PEER] == Client(None, transport, False)
+    await cm.connection(PEER, MagicMock())  # already registered: kept
+    assert cm._peerList[PEER].transport is transport
+
+    await cm.close(PEER)
+    assert PEER not in cm._peerList
+    transport.write.assert_called_once_with(b"</stream:stream>")
+    transport.close.assert_called_once()
+
+    await cm.close(PEER)  # unknown peer: only logged
 
 
-def test_update_buffer_jid(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
+async def test_jid_lifecycle(cm):
+    jid = JID("demo@localhost/res")
+    await cm.connection(PEER, MagicMock())
+    await cm.set_jid(PEER, jid)
+    assert await cm.get_jid(PEER) == jid
+
+    new_transport = MagicMock()
+    await cm.update_transport_peer(new_transport, PEER)
+    assert cm._peerList[PEER].transport is new_transport
+    await cm.update_resource(PEER, "other")
+    assert str(await cm.get_jid(PEER)) == "demo@localhost/other"
+
+    with pytest.raises(KeyError):
+        await cm.set_jid(PEER2, jid)
+    with pytest.raises(KeyError):
+        await cm.update_transport_peer(new_transport, PEER2)
+
+
+async def test_online_and_offline(cm):
+    r1, r2 = JID("demo@localhost/r1"), JID("demo@localhost/r2")
+    cm._peerList.update(
+        {PEER: Client(r1, MagicMock(), False), PEER2: Client(r2, MagicMock(), False)}
+    )
+    await cm.online(r1)
+    assert [c.jid for c in await cm.get_transport_online(JID("demo@localhost"))] == [r1]
+    await cm.online(r2)
+    await cm.offline(r1)
+    assert [c.jid for c in await cm.get_transport_online(JID("demo@localhost"))] == [r2]
+    assert await cm.get_transport_online(r1) == []
+
+    with pytest.raises(ValueError):
+        await cm.online(JID("demo@localhost"))
+    with pytest.raises(ValueError):
+        await cm.offline(JID("demo@localhost"))
+
+
+async def test_get_transport(cm):
+    r1, r2 = JID("demo@localhost/r1"), JID("demo@localhost/r2")
+    c1, c2 = Client(r1, MagicMock(), True), Client(r2, MagicMock(), False)
+    cm._peerList.update({PEER: c1, PEER2: c2, PEER3: Client(None, MagicMock(), False)})
+
+    assert await cm.get_transport(r2) == c2  # full JID: that client
+    assert await cm.get_transport(JID("demo@localhost/r9")) is None
+    assert await cm.get_transport(JID("demo@localhost")) == [c1, c2]  # bare: all
+
+
+async def test_update_transport_jid(cm):
+    jid = JID("demo@localhost/r1")
+    cm._peerList[PEER] = Client(jid, MagicMock(), True)
+    new_transport = MagicMock()
+    await cm.update_transport_jid(new_transport, jid)
+    assert cm._peerList[PEER].transport is new_transport
+
+    with pytest.raises(ValueError):
+        await cm.update_transport_jid(new_transport, JID("demo@localhost"))
+    with pytest.raises(KeyError):
+        await cm.update_transport_jid(new_transport, JID("other@localhost/r1"))
+
+
+async def test_jid_of_a_closed_connection_is_known_once(cm):
+    jid = JID("demo@localhost/r1")
+    await cm.connection(PEER, MagicMock())
+    await cm.set_jid(PEER, jid)
+    await cm.close(PEER)
+    assert await cm.get_jid(PEER) == jid
+    assert await cm.get_jid(PEER) is None
+
+
+async def test_outgoing_server_connections(cm):
     transport = MagicMock()
-    jid = JID("demo@localhost/123")
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    new_transport = MagicMock
-    connections_manager.update_transport_jid(new_transport, jid)
-    assert connections_manager._peerList[peer][1] == new_transport
-    assert connections_manager._peerList[peer][0] == jid
-    assert connections_manager._peerList[peer][2] == [False]
+    await cm.connection_server(PEER, transport, "remote.org")
+    assert cm._remoteList[PEER] == Server("remote.org", transport)
+    assert await cm.get_server_transport_host("remote.org") is transport
+    assert await cm.get_server_transport_peer(PEER) is transport
+    assert await cm.get_server_host(PEER) == "remote.org"
+    assert await cm.get_server_transport_peer(PEER2) is None
+    assert await cm.get_server_host(PEER2) is None
+
+    await cm.update_host(PEER, "other.org")
+    await cm.update_host(PEER2, "other.org")  # unknown peer: only logged
+    assert await cm.get_host(PEER) == "other.org"
+
+    new_transport = MagicMock()
+    await cm.update_transport_server(new_transport, PEER)
+    assert cm._remoteList[PEER].transport is new_transport
+
+    await cm.close_server(PEER)
+    new_transport.write.assert_called_once_with(b"</stream:stream>")
+    assert await cm.get_host(PEER) == "other.org"  # kept for the presence clean-up
+    assert await cm.get_host(PEER) is None
 
 
-def test_update_buffer_malformed(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
+async def test_incoming_server_connections(cm):
     transport = MagicMock()
-    jid = JID("demo@localhost/123")
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    new_transport = MagicMock
-    connections_manager.update_buffer(new_transport=new_transport)
-    mock_logger.warning.assert_called_with(
-        "Missing peer OR jid parameter to update transport in client connection. No action will be performed"
-    )
-    connections_manager.update_buffer(
-        new_transport=new_transport, jid=JID("demo@localhost")
-    )
-    mock_logger.warning.assert_called_with(
-        "JID must have a resource to update transport"
-    )
-    connections_manager.update_buffer(
-        new_transport=new_transport, jid=JID("demo2@localhost/123")
-    )
-    mock_logger.warning.assert_called_with(
-        "Unable to find client with given JID. Check this inconsistency"
-    )
+    transport.get_extra_info.return_value = "ssl-object"
+    await cm.connection_server_incoming(PEER, transport, "remote.org")
+
+    assert await cm.get_host(PEER) == "remote.org"
+    assert await cm.get_connection_ssl_certificate(PEER) == "ssl-object"
+    transport.get_extra_info.assert_called_with("ssl_object")
+    assert await cm.get_connection_ssl_certificate(PEER2) is None
+
+    await cm.close_server_incoming(PEER)
+    transport.write.assert_called_once_with(b"</stream:stream>")
+    transport.close.assert_called_once()
+    assert await cm.get_host(PEER) == "remote.org"
+
+    await cm.close_server_incoming(PEER)  # unknown peer: only logged
 
 
-def test_get_jid(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection(peer)
-    connections_manager.set_jid(peer, JID("user@localhost"))
-    jid = connections_manager.get_jid(peer)
-    assert str(jid) == "user@localhost"
-    assert connections_manager.get_jid(("127.0.0.1", 54321)) is None
-
-
-def test_set_jid(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    new_transport = MagicMock(spec=Transport)
-    connections_manager._peerList = {peer: (None, MagicMock(), [False])}
-    connections_manager.set_jid(peer, JID("user@localhost"), new_transport)
-    jid, buffer, online = connections_manager._peerList[peer]
-    assert str(jid) == "user@localhost"
-    assert buffer == new_transport
-    assert online == [False]
-
-
-def test_set_jid_without_transport(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection(peer)
-    connections_manager.set_jid(peer, JID("user@localhost"))
-    assert str(connections_manager._peerList[peer][0]) == "user@localhost"
-
-
-def test_set_jid_key_error(connections_manager):
-    connections_manager, log = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.set_jid(peer, JID("user@localhost"))
-    log.error.assert_called_with(
-        f"Unable to find {('127.0.0.1', 12345)} during jid/transport update"
-    )
-
-
-def test_update_resource(connections_manager):
-    connections_manager, log = connections_manager
-    peer = ("127.0.0.1", 12345)
-    jid = JID("demo@localhost")
-    transport = MagicMock()
-    connections_manager._peerList = {peer: (jid, transport, [False])}
-    connections_manager.update_resource(peer, "resource")
-    assert connections_manager._peerList[peer][0] == JID("demo@localhost/resource")
-    connections_manager.update_resource(("127.0.0.1", 54321), "resource")
-    log.error.assert_called_with(
-        f"Unable to find {('127.0.0.1', 54321)} during resource update"
-    )
-
-
-def test_disconnection_key_error(connections_manager):
-    connections_manager, log = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.disconnection(peer)
-    assert peer not in connections_manager._peerList
-    # log.warning.assert_called_with(f"{peer} not present in the online list")
-
-
-def test_connection_server(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager.connection_server(peer)
-    assert peer in connections_manager._remoteList
-    assert connections_manager._remoteList[peer] == (None, None)
-
-
-def test_disconnection_server(connections_manager):
-    connections_manager, _ = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager._remoteList = {peer: (None, None)}
-    connections_manager.disconnection_server(peer)
-    assert len(connections_manager._remoteList) == 0
-
-
-def test_disconnection_server_missing_entry(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager._remoteList = {peer: (None, None)}
-    connections_manager.disconnection_server(("127.0.0.1", 54321))
-    assert len(connections_manager._remoteList) > 0
-    mock_logger.warning.assert_called_with(
-        f"Server {('127.0.0.1', 54321)} not present in the online list"
-    )
-
-
-def test_update_host(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager._remoteList = {peer: (None, None)}
-    connections_manager.update_host(peer, "remote.es")
-    assert connections_manager._remoteList[peer][0] == "remote.es"
-
-
-def test_update_host_no_entry(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    connections_manager._remoteList = {peer: (None, None)}
-    connections_manager.update_host(("127.0.0.1", 54321), "remote.es")
-    assert connections_manager._remoteList[peer][0] is None
-    mock_logger.warning.assert_called_with(
-        "Unable to find protocols with given peer during host update. Check this inconsistency"
-    )
-
-
-def test_close_server(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    transport = MagicMock()
-    connections_manager._remoteList = {peer: ("remote.es", transport)}
-    connections_manager.disconnection_server = MagicMock()
-    connections_manager.close_server(peer)
-    transport.write.assert_called_with("</stream:stream>".encode())
-    connections_manager.disconnection_server.assert_called()
-
-    connections_manager.close_server(("127.0.0.1", 54321))
-    mock_logger.error.assert_called_with(
-        f"{('127.0.0.1', 54321)} not present in the online list"
-    )
-
-
-def test_get_server_buffer_peer(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    transport = MagicMock()
-    connections_manager._remoteList = {peer: ("remote.es", transport)}
-
-    assert connections_manager.get_server_buffer(peer) == transport
-
-
-def test_get_server_buffer_host(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    transport = MagicMock()
-    connections_manager._remoteList = {peer: ("remote.es", transport)}
-    assert connections_manager.get_server_buffer(host="remote.es") == transport
-
-
-def test_get_server_buffer_no_entry(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    transport = MagicMock()
-    connections_manager._remoteList = {peer: ("remote.es", transport)}
-
-    assert connections_manager.get_server_buffer(("127.0.0.1", 54321)) is None
-    mock_logger.error.assert_called_with(
-        "Missing peer in the connection list. Check it"
-    )
-
-
-def test_get_server_buffer_malformed(connections_manager):
-    connections_manager, mock_logger = connections_manager
-    peer = ("127.0.0.1", 12345)
-    transport = MagicMock()
-    connections_manager._remoteList = {peer: ("remote.es", transport)}
-
-    assert connections_manager.get_server_buffer() is None
-    mock_logger.error.assert_called_with(
-        "Missing peer OR host to search for protocols transport. Returning None"
-    )
+async def test_set_host(cm):
+    await cm.connection_server(PEER)
+    await cm.set_host(PEER, "remote.org")
+    assert await cm.get_server_host(PEER) == "remote.org"
+    await cm.set_host_server(PEER, "other.org")
+    assert await cm.get_server_host(PEER) == "other.org"
+    with pytest.raises(KeyError):
+        await cm.set_host(PEER2, "remote.org")
+    with pytest.raises(KeyError):
+        await cm.set_host_server(PEER2, "remote.org")

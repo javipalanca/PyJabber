@@ -267,3 +267,57 @@ async def test_discovery(pubsub):
     assert [n["node"] for n in await pubsub.discover_items()] == ["n"]
     assert (await pubsub.discover_info("n"))["type"] == "leaf"
     assert await pubsub.discover_info("missing") is None
+
+
+# --- error cases (XEP-0060 §6-8) ---------------------------------------------------
+
+ERROR_CASES = [
+    # (who, namespace, request, expected condition)
+    (OWNER, NS, "<create/>", "not-acceptable"),  # instant nodes not supported
+    (OTHER, NS, "<create node='n'/>", "conflict"),  # the owner may re-create it
+    (OWNER, OWNER_NS, "<delete/>", "bad-request"),
+    (OWNER, OWNER_NS, "<delete node='missing'/>", "item-not-found"),
+    (READER, OWNER_NS, "<delete node='n'/>", "forbidden"),
+    (OWNER, NS, "<items/>", "bad-request"),
+    (OWNER, NS, "<items node='missing'/>", "item-not-found"),
+    (READER, NS, "<subscribe jid='reader@localhost'/>", "bad-request"),
+    (READER, NS, "<subscribe node='n'/>", "bad-request"),
+    (READER, NS, "<subscribe node='n' jid='other@localhost'/>", "invalid-jid"),
+    (
+        READER,
+        NS,
+        "<subscribe node='missing' jid='reader@localhost'/>",
+        "item-not-found",
+    ),
+    (READER, NS, "<unsubscribe jid='reader@localhost'/>", "bad-request"),
+    (READER, NS, "<unsubscribe node='n'/>", "bad-request"),
+    (READER, NS, "<unsubscribe node='n' jid='other@localhost'/>", "bad-request"),
+    (
+        READER,
+        NS,
+        "<unsubscribe node='missing' jid='reader@localhost'/>",
+        "item-not-found",
+    ),
+    (OTHER, NS, "<unsubscribe node='n' jid='other@localhost'/>", "unexpected-request"),
+    (OWNER, OWNER_NS, "<purge node='missing'/>", "item-not-found"),
+    (OWNER, NS, "<retract><item id='i1'/></retract>", "bad-request"),
+    (OWNER, NS, "<retract node='n'/>", "bad-request"),
+    (READER, NS, "<retract node='n'><item id='i1'/></retract>", "forbidden"),
+]
+
+
+@pytest.mark.parametrize("who,ns,request_xml,condition", ERROR_CASES)
+async def test_error_cases(pubsub, who, ns, request_xml, condition):
+    await create(pubsub)
+    await publish(pubsub, "i1")
+    await subscribe(pubsub)  # READER is subscribed, OTHER is not
+    response = await pubsub.feed(who, iq(request_xml, ns))
+    assert is_error(response, condition), response
+
+
+async def test_subscribing_twice_keeps_one_subscription(pubsub):
+    await create(pubsub)
+    await subscribe(pubsub)
+    response = await subscribe(pubsub)
+    assert not is_error(response)
+    assert [s["jid"] for s in pubsub._subscribers] == ["reader@localhost"]

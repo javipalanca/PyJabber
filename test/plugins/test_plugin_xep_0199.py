@@ -6,67 +6,34 @@ import pytest
 from pyjabber.plugins.xep_0199.xep_0199 import Ping
 from pyjabber.stream.JID import JID
 
-
-@pytest.fixture
-def ping():
-    with patch("pyjabber.plugins.xep_0199.xep_0199.metadata") as mock_meta:
-        mock_meta.HOST = "localhost"
-        yield Ping
+JID_ = JID("demo@localhost/123")
 
 
-def test_ping_feed_happy_path(ping):
-    element = ET.Element("iq", attrib={"to": "localhost", "id": "1234"})
-
-    result = ping.feed(JID("demo@localhost/123"), element)
-
-    result = ET.fromstring(result)
-    assert result.tag == "iq"
-    assert result.attrib.get("from") == "localhost"
-    assert result.attrib.get("type") == "result"
-    assert result.attrib.get("id") == "1234"
-    assert result.attrib.get("to") == "demo@localhost/123"
+@pytest.fixture(autouse=True)
+def config():
+    with patch("pyjabber.plugins.xep_0199.xep_0199.AppConfig") as mock_config:
+        mock_config.app_config.host = "localhost"
+        yield
 
 
-def test_ping_feed_wrong_to_value(ping):
-    element = ET.Element("iq", attrib={"to": "remotehost", "id": "1234"})
-
-    result = ping.feed(JID("demo@localhost/123"), element)
-
-    assert result is None
+def ping(**attrib):
+    element = ET.Element("iq", attrib={"type": "get", "id": "1234", **attrib})
+    ET.SubElement(element, "{urn:xmpp:ping}ping")
+    return element
 
 
-def test_ping_feed_empty_element(ping):
-    element = ET.Element("iq")
-
-    result = ping.feed(JID("demo@localhost/123"), element)
-
-    assert result is None
-
-
-def test_ping_feed_with_invalid_xml(ping):
-    # Simulando una cadena XML inválida
-    invalid_xml_string = "<iq to='localhost' id='1234'><invalid<xml></iq>"
-
-    try:
-        element = ET.fromstring(invalid_xml_string)
-        result = ping.feed(JID("demo@localhost/123"), element)
-        assert result is None
-    except ET.ParseError:
-        pass
-
-
-def test_ping_feed_with_additional_attributes(ping):
-    ping = Ping()
-
-    element = ET.Element(
-        "iq", attrib={"to": "localhost", "id": "1234", "extra": "value"}
-    )
-
-    result = ping.feed(JID("demo@localhost/123"), element)
-    result = ET.fromstring(result)
+@pytest.mark.parametrize("attrib", [{"to": "localhost"}, {}])
+async def test_ping_to_the_server_is_answered(attrib):
+    result = ET.fromstring(await Ping.feed(JID_, ping(**attrib)))
 
     assert result.tag == "iq"
-    assert result.attrib.get("from") == "localhost"
-    assert result.attrib.get("type") == "result"
-    assert result.attrib.get("id") == "1234"
-    assert result.attrib.get("to") == "demo@localhost/123"
+    assert result.attrib == {
+        "id": "1234",
+        "type": "result",
+        "from": "localhost",
+        "to": "demo@localhost/123",
+    }
+
+
+async def test_ping_to_another_host_is_not_answered():
+    assert await Ping.feed(JID_, ping(to="remotehost")) is None

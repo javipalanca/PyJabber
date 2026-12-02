@@ -56,7 +56,25 @@ class StanzaHandler:
         """
         res = await self._pluginManager.feed(element)
         if res:
+            if res.lstrip().startswith(b"<error"):
+                res = self._iq_error(element, res)
             self._transport.write(res)
+
+    def _iq_error(self, request: ET.Element, error: bytes) -> bytes:
+        """
+        Plugins answer some errors with a bare <error/>: it must be sent inside an
+        <iq type='error'/> that answers the request (RFC 6120 §8.3).
+        """
+        attrib = {"type": "error"}
+        if "id" in request.attrib:
+            attrib["id"] = request.attrib["id"]
+        if "to" in request.attrib:
+            attrib["from"] = request.attrib["to"]
+        if self._jid:
+            attrib["to"] = str(self._jid)
+        iq = ET.Element("iq", attrib=attrib)
+        iq.append(ET.fromstring(error))
+        return ET.tostring(iq)
 
     async def handle_msg(self, element: ET.Element):
         """
@@ -68,11 +86,12 @@ class StanzaHandler:
 
         :param element: the message in the ElementTree format
         """
-        jid = JID(element.attrib.get("to"))
+        # No 'to': addressed to the sender's own account (RFC 6120 §10.3)
+        jid = JID(element.attrib.get("to") or self._jid.bare())
 
-        # Local bound
-        if "from" not in element.attrib:
-            element.attrib["from"] = str(self._jid)
+        # RFC 6120 §8.1.2.1: the server stamps the full JID of the sender (a client
+        # could otherwise send messages on behalf of other users).
+        element.attrib["from"] = str(self._jid)
 
         if jid.domain in self._domains:
             await self.deliver_local_message(jid, element)

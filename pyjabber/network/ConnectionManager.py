@@ -1,8 +1,7 @@
 import asyncio
 from asyncio import Transport
-from ssl import SSLContext
+from ssl import SSLObject
 from typing import List, NamedTuple, Optional, Union
-from xml.etree.ElementTree import Element
 
 from loguru import logger
 
@@ -227,10 +226,11 @@ class ConnectionManager:
 
     async def get_host(self, peer: Peer) -> Union[str, None]:
         async with self._lock:
-            try:
-                return self._remoteList[peer].host
-            except KeyError:
-                return self._orphan_hosts.pop(peer, None)
+            server = self._remoteList.get(peer) or self._remoteIncomingList.get(peer)
+            if server:
+                return server.host
+            # Connection already closed: its host was kept here.
+            return self._orphan_hosts.pop(peer, None)
 
     async def set_host(
         self, peer: Peer, host: str, transport: Transport = None
@@ -263,10 +263,8 @@ class ConnectionManager:
 
     async def get_server_transport_peer(self, peer: Peer) -> Union[Transport, None]:
         async with self._lock:
-            try:
-                return self._remoteList.get(peer).transport
-            except KeyError:
-                return None
+            server = self._remoteList.get(peer)
+            return server.transport if server else None
 
     async def get_server_transport_host(self, host: str) -> Union[Transport, None]:
         async with self._lock:
@@ -287,10 +285,8 @@ class ConnectionManager:
 
     async def get_server_host(self, peer: Peer) -> Union[str, None]:
         async with self._lock:
-            try:
-                return self._remoteList.get(peer).host
-            except KeyError:
-                return None
+            server = self._remoteList.get(peer)
+            return server.host if server else None
 
     async def set_host_server(self, peer: Peer, host: str):
         async with self._lock:
@@ -301,12 +297,13 @@ class ConnectionManager:
 
     async def get_connection_ssl_certificate(
         self, peer: Peer
-    ) -> Union[SSLContext, None]:
+    ) -> Union[SSLObject, None]:
+        """TLS object of a server connection (incoming or outgoing), if any."""
         async with self._lock:
-            try:
-                self._remoteList.get(peer).transport.get_extra_info("ssl_object")
-            except KeyError:
+            server = self._remoteIncomingList.get(peer) or self._remoteList.get(peer)
+            if server is None or server.transport is None:
                 return None
+            return server.transport.get_extra_info("ssl_object")
 
     ###########################################################################
     ############################# REMOTE SERVER ###############################
@@ -327,12 +324,8 @@ class ConnectionManager:
             try:
                 client = self._remoteIncomingList.pop(peer)
                 client.transport.write("</stream:stream>".encode())
-
                 if client.host:
-                    await self._presence.put(
-                        (client.host, Element("presence", attrib={"type": "INTERNAL"}))
-                    )
-
+                    self._orphan_hosts[peer] = client.host
                 client.transport.close()
             except KeyError:
                 logger.error(f"{peer} not present in the remote incoming list")

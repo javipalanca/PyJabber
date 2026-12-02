@@ -327,6 +327,9 @@ class Presence(PresenceMixin):
                 query.append(roster_push_sender)
                 sender.transport.write(ET.tostring(res))
 
+        # RFC 6121 §3.2.3/§3.3.3: the contact is told too
+        await self._forward_subscription(jid, to_attrib, element, "unsubscribe")
+
         return None
 
     async def _handle_unsubscribed(self, jid: JID, element: ET.Element):
@@ -338,11 +341,15 @@ class Presence(PresenceMixin):
         roster_receiver = await self._roster.search_contact(JID(to_attrib), jid.bare())
         if roster_receiver:
             contact_id, contact_item = roster_receiver
-            if contact_item.attrib.get("subscription") in ["to", "both"]:
+            # also a denied request: subscription "none"/"from" with ask="subscribe"
+            if (
+                contact_item.attrib.get("subscription") in ["to", "both"]
+                or "ask" in contact_item.attrib
+            ):
                 new_item = contact_item.__copy__()
                 new_item.attrib.pop("ask", None)
 
-                if contact_item.attrib.get("subscription") == "both":
+                if contact_item.attrib.get("subscription") in ["both", "from"]:
                     new_item.attrib["subscription"] = "from"
                 else:
                     new_item.attrib["subscription"] = "none"
@@ -387,7 +394,30 @@ class Presence(PresenceMixin):
                 query.append(roster_push_sender)
                 sender.transport.write(ET.tostring(res))
 
+        # RFC 6121 §3.2.3/§3.3.3: the contact is told too
+        await self._forward_subscription(jid, to_attrib, element, "unsubscribed")
+
         return None
+
+    async def _forward_subscription(
+        self, jid: JID, to: str, element: ET.Element, type_: str
+    ):
+        """Delivers a subscription presence from ``jid`` to the contact ``to``."""
+        presence = ET.tostring(
+            ET.Element(
+                "presence",
+                attrib={
+                    "from": jid.bare(),
+                    "to": to,
+                    "id": element.attrib.get("id", str(uuid4())),
+                    "type": type_,
+                },
+            )
+        )
+        if JID(to).domain not in AppConfig.app_config.domains:
+            return  # TODO: reroute presences to remote servers (S2S)
+        for client in await self._connections.get_transport_online(JID(to)):
+            client.transport.write(presence)
 
     async def _handle_global_presence(self, jid: JID, element: ET.Element):
         show = next(
