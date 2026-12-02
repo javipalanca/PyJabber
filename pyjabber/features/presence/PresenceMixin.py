@@ -1,5 +1,5 @@
 import xml.etree.ElementTree as ET
-from typing import TYPE_CHECKING, Tuple, Union
+from typing import TYPE_CHECKING, List, Tuple, Union
 
 from sqlalchemy import delete, insert, select
 
@@ -9,6 +9,7 @@ from pyjabber.db.model import Model
 from pyjabber.features.presence.Enums import (
     PresenceShow,
     PresenceShowWeights,
+    PresenceType,
 )
 from pyjabber.features.presence.Wrappers import JIDPresence, ResourcePresence
 from pyjabber.network.ConnectionManager import Client
@@ -20,6 +21,15 @@ if TYPE_CHECKING:
     BaseClass = Presence
 else:
     BaseClass = object
+
+
+def _show(value) -> PresenceShow:
+    if isinstance(value, PresenceShow):
+        return value
+    try:
+        return PresenceShow(value)
+    except ValueError:
+        return PresenceShow.NONE
 
 
 class PresenceMixin(BaseClass):
@@ -79,19 +89,39 @@ class PresenceMixin(BaseClass):
         if resources_presence is None:
             return None
 
+        if not resources_presence:
+            return None
+
         key_max, sub_dict_max = max(
             resources_presence.items(),
             key=lambda item: (
-                item[1]["priority"],  # Priority
-                PresenceShowWeights[
-                    item[1]["show"]  # Show
-                    if item[1]["show"] is not None
-                    else PresenceShow.NONE
-                ],
+                item[1].get("priority") or 0,  # Priority (RFC 6121: default 0)
+                # "show" is stored as the text of <show> ("chat", "away"...)
+                PresenceShowWeights[_show(item[1].get("show"))],
             ),
         )
 
         return key_max, sub_dict_max
+
+    def _message_resources(self, jid: JID) -> List[str]:
+        """
+        Resources that must receive a message addressed to the bare ``jid``.
+
+        RFC 6121 §8.5.2.1: the available resources with the highest priority, excluding
+        those with a negative priority. Several resources can share that priority, and
+        all of them get the message. Returns an empty list if none is available.
+        """
+        resources = self._online_status.get(jid.bare()) or {}
+        priorities = {
+            resource: presence.get("priority") or 0
+            for resource, presence in resources.items()
+            if presence.get("presence_type") == PresenceType.AVAILABLE
+            and (presence.get("priority") or 0) >= 0
+        }
+        if not priorities:
+            return []
+        top = max(priorities.values())
+        return [res for res, priority in priorities.items() if priority == top]
 
     async def _get_present_online(self, jid: JID) -> Union[None, ResourcePresence]:
         """

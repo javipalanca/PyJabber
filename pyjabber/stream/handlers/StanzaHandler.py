@@ -44,9 +44,9 @@ class StanzaHandler:
         try:
             await self._functions[element.tag](element)
         except (KeyError, InternalServerError) as e:
-            logger.error(
+            logger.exception(
                 f"Internal protocols error {self._peername}. "
-                f"Closing connection for protocols stability. Reason: ${e}"
+                f"Closing connection for protocols stability. Reason: {e!r}"
             )
             raise InternalServerError
 
@@ -77,35 +77,7 @@ class StanzaHandler:
             element.attrib["from"] = str(self._jid)
 
         if jid.domain in self._domains:
-            if not jid.resource:
-                priority = self._presenceManager._most_priority(jid)
-                if not priority:
-                    if self._message_persistence:
-                        await self._message_queue.put(
-                            PendingMessageWrapper(
-                                jid=JID(jid.bare()), payload=ET.tostring(element)
-                            )
-                        )
-                else:
-                    all_resources_online = []
-                    for user in priority:
-                        buffer_online = await self._connections.get_transport_online(
-                            JID(user=jid.user, domain=jid.domain, resource=user[0])
-                        )
-                        all_resources_online += buffer_online
-
-                    for buffer in all_resources_online:
-                        buffer[1].write(ET.tostring(element))
-
-            else:
-                resource_online = await self._connections.get_transport_online(jid)
-                if not resource_online and self._message_persistence:
-                    await self._message_queue.put(
-                        PendingMessageWrapper(jid, ET.tostring(element))
-                    )
-                else:
-                    for buffer in resource_online:
-                        buffer[1].write(ET.tostring(element))
+            await self.deliver_local_message(jid, element)
 
         # Remote protocols
         else:
@@ -122,6 +94,33 @@ class StanzaHandler:
                         jid, ET.tostring(element), external_host=jid.domain
                     )
                 )
+
+    async def deliver_local_message(self, jid: JID, element: ET.Element):
+        """
+        Deliver a message to a local user, or keep it for later (message persistence)
+        if none of the target resources is online.
+
+        A full JID targets that resource; a bare JID targets the available resources
+        with the highest priority (RFC 6121 §8.5.2.1).
+        """
+        if jid.resource:
+            clients = await self._connections.get_transport_online(jid)
+        else:
+            clients = []
+            for resource in self._presenceManager._message_resources(jid):
+                clients += await self._connections.get_transport_online(
+                    JID(user=jid.user, domain=jid.domain, resource=resource)
+                )
+
+        if clients:
+            payload = ET.tostring(element)
+            for client in clients:
+                client.transport.write(payload)
+        elif self._message_persistence:
+            target = jid if jid.resource else JID(jid.bare())
+            await self._message_queue.put(
+                PendingMessageWrapper(jid=target, payload=ET.tostring(element))
+            )
 
     async def handle_pre(self, element: ET.Element):
         """

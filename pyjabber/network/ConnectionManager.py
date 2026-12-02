@@ -1,5 +1,4 @@
 import asyncio
-import re
 from asyncio import Transport
 from ssl import SSLContext
 from typing import List, NamedTuple, Optional, Union
@@ -106,7 +105,7 @@ class ConnectionManager:
                 return [
                     c
                     for c in self._peerList.values()
-                    if re.match(f"{str(jid)}/*", str(c.jid))
+                    if c.jid is not None and c.jid.bare() == jid.bare()
                 ]
 
     async def get_transport_online(self, jid: JID) -> List[Client]:
@@ -124,10 +123,12 @@ class ConnectionManager:
             if jid.resource:
                 return [c for c in self._peerList.values() if jid == c.jid and c.online]
             else:
+                # Same bare JID (a regex prefix match also matched "user@host2/..."
+                # and treated the dots of the domain as wildcards).
                 return [
                     c
                     for c in self._peerList.values()
-                    if re.match(f"{str(jid)}/*", str(c.jid)) and c.online
+                    if c.jid is not None and c.jid.bare() == jid.bare() and c.online
                 ]
 
     async def update_transport_peer(
