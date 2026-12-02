@@ -142,7 +142,6 @@ config_defaults = load_config()
 )
 @click.option(
     "--database_purge",
-    confirmation_prompt="You sure nigga?",
     is_flag=True,
     help="Restore db file to default state (empty)",
 )
