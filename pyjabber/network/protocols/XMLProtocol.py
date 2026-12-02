@@ -160,9 +160,6 @@ class XMLProtocol(asyncio.Protocol):
 
         else:
             task_jid = asyncio.create_task(self._connection_manager.get_jid(self._peer))
-            self._task_set.add(
-                asyncio.create_task(self._connection_manager.get_jid(self._peer))
-            )
             self._task_set.add(task_jid)
             task_jid.add_done_callback(self._presence_connection_closed_jid_callback)
 

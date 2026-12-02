@@ -169,7 +169,8 @@ class ConnectionManager:
             try:
                 return self._peerList[peer].jid
             except KeyError:
-                self._orphan_jids.pop(peer, None)
+                # Connection already closed (see close()): its JID was kept here.
+                return self._orphan_jids.pop(peer, None)
 
     async def set_jid(
         self, peer: Peer, jid: JID, transport: Union[Transport, None] = None

@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, List, Tuple, Union
 
 from sqlalchemy import delete, insert, select
 
-from pyjabber.AppConfig import AppConfig
+from pyjabber import AppConfig
 from pyjabber.db.database import DB
 from pyjabber.db.model import Model
 from pyjabber.features.presence.Enums import (
@@ -12,7 +12,6 @@ from pyjabber.features.presence.Enums import (
     PresenceType,
 )
 from pyjabber.features.presence.Wrappers import JIDPresence, ResourcePresence
-from pyjabber.network.ConnectionManager import Client
 from pyjabber.stream.JID import JID
 
 if TYPE_CHECKING:
@@ -45,11 +44,15 @@ class PresenceMixin(BaseClass):
             res = res.fetchall()
         async with self._lock:
             for jid, item in res:
-                jid = JID(jid)
-                if jid not in self._pending:
-                    self._pending[jid] = [item]
-                else:
-                    self._pending[jid].append(item)
+                self._pending.setdefault(JID(jid).bare(), []).append(item)
+
+    async def _store_pending_presence(self, jid: JID, raw_item: Union[str, bytes]):
+        """Keeps a presence (e.g. a subscription request) for an offline user."""
+        if isinstance(raw_item, bytes):
+            raw_item = raw_item.decode()
+        await self._insert_pending_presence(jid, raw_item)
+        async with self._lock:
+            self._pending.setdefault(jid.bare(), []).append(raw_item)
 
     @staticmethod
     async def _insert_pending_presence(jid: JID, raw_item: str):
@@ -58,25 +61,21 @@ class PresenceMixin(BaseClass):
                 {"jid": jid.bare(), "item": raw_item}
             )
             await con.execute(query)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+            await con.commit()
 
     async def _delete_pending_presence(self, jid: JID):
         """
-        Deletes the pending presence from both database and memory.
-        It will delete all the elements store.
-        It is use is intended when a previous function has treated all
-        pending items.
+        Deletes all the pending presences of ``jid`` from both database and memory,
+        once they have been delivered.
         """
         async with await DB.connection_async() as con:
             query = delete(Model.PendingSubs).where(
                 Model.PendingSubs.c.jid == jid.bare()
             )
             await con.execute(query)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+            await con.commit()
         async with self._lock:
-            self._pending[jid].pop()
+            self._pending.pop(jid.bare(), None)
 
     def _most_priority(self, jid: JID) -> Union[None, Tuple[str, ResourcePresence]]:
         """
@@ -168,7 +167,7 @@ class PresenceMixin(BaseClass):
         It can be with or without ``resource``
         """
         async with self._lock:
-            return self._pending.get(jid.bare(), [])
+            return list(self._pending.get(jid.bare(), []))
 
     async def _update_present_online(
         self, jid: JID, new_presence: ResourcePresence
@@ -191,39 +190,83 @@ class PresenceMixin(BaseClass):
         pass
 
     async def _initial_presence_broadcast(self, jid: JID) -> None:
-        pending_items = await self._get_pending_list(jid)
-        for raw_item in pending_items:
-            client: Client = await self._connections.get_transport(jid)
-            client.transport.write(raw_item)
+        """
+        A resource became available (RFC 6121 §4.2): send it the current presence of
+        the contacts it is subscribed to, and the requests received while offline.
+        """
+        client = await self._connections.get_transport(jid)
+        if not client:
+            return
 
-        roster = await self._roster.roster_by_jid(jid)
-        for raw_contact in roster:
-            contact = ET.fromstring(raw_contact)
-            contact_jid = contact.attrib.get("jid", None)
-            if contact_jid is None:
-                continue
-
-            contact_jid = JID(contact_jid)
-            resources_presence = await self._get_present_online_list(contact_jid)
-            for resource, presence in resources_presence.items():
-                resource_client = await self._connections.get_transport(
-                    JID(
-                        user=contact_jid.user,
-                        domain=contact_jid.domain,
-                        resource=resource,
-                    )
+        for contact_jid in await self._contacts(jid, ("to", "both")):
+            available = await self._available_resources(contact_jid)
+            for resource, presence in available.items():
+                sender = JID(
+                    user=contact_jid.user, domain=contact_jid.domain, resource=resource
                 )
-                if resource_client:
-                    presence_res = ET.Element(
-                        "presence", attrib={"type": presence["presence_type"].value}
-                    )
-                    if "show" in presence:
-                        show = ET.SubElement(presence_res, "show")
-                        show.text = presence["show"]
-                    if "status" in presence:
-                        status = ET.SubElement(presence_res, "status")
-                        status.text = presence["status"]
-                    if "priority" in presence:
-                        priority = ET.SubElement(presence_res, "priority")
-                        priority.text = str(presence["priority"])
-                    resource_client.transport.write(ET.tostring(presence_res))
+                client.transport.write(self._presence_stanza(sender, jid, presence))
+
+        pending_items = await self._get_pending_list(jid)
+        if pending_items:
+            for raw_item in pending_items:
+                client.transport.write(
+                    raw_item.encode() if isinstance(raw_item, str) else raw_item
+                )
+            await self._delete_pending_presence(jid)
+
+    @staticmethod
+    def _presence_stanza(
+        sender: JID, to: JID, presence: Union[ResourcePresence, None]
+    ) -> bytes:
+        """<presence/> from ``sender`` to ``to``; None or unavailable -> unavailable."""
+        attrib = {"from": str(sender), "to": str(to)}
+        available = (
+            presence is not None
+            and presence.get("presence_type") == PresenceType.AVAILABLE
+        )
+        if not available:
+            attrib["type"] = PresenceType.UNAVAILABLE.value
+        element = ET.Element("presence", attrib=attrib)
+        if presence is not None:
+            if available and presence.get("show"):
+                ET.SubElement(element, "show").text = str(presence["show"])
+            if presence.get("status"):
+                ET.SubElement(element, "status").text = str(presence["status"])
+            if available and presence.get("priority") is not None:
+                ET.SubElement(element, "priority").text = str(presence["priority"])
+        return ET.tostring(element)
+
+    async def _contacts(self, jid: JID, subscriptions: Tuple[str, ...]) -> List[JID]:
+        """Local contacts in the roster of ``jid`` with one of ``subscriptions``."""
+        contacts = []
+        for raw_item in await self._roster.roster_by_jid(JID(jid.bare())):
+            item = ET.fromstring(raw_item)
+            if item.attrib.get("subscription") not in subscriptions:
+                continue
+            contact_jid = JID(item.attrib["jid"])
+            if contact_jid.domain in AppConfig.app_config.domains:
+                contacts.append(contact_jid)
+            # TODO: reroute presences to remote servers (S2S)
+        return contacts
+
+    async def _available_resources(self, jid: JID) -> dict:
+        async with self._lock:
+            resources = dict(self._online_status.get(jid.bare(), {}))
+        return {
+            resource: presence
+            for resource, presence in resources.items()
+            if presence.get("presence_type") == PresenceType.AVAILABLE
+        }
+
+    async def _broadcast_presence(
+        self, jid: JID, presence: Union[ResourcePresence, None]
+    ) -> None:
+        """
+        Sends the presence of the resource ``jid`` (None: unavailable) to the online
+        resources of every contact subscribed to it (subscription "from" or "both").
+        """
+        for contact_jid in await self._contacts(jid, ("from", "both")):
+            for client in await self._connections.get_transport_online(
+                JID(contact_jid.bare())
+            ):
+                client.transport.write(self._presence_stanza(jid, client.jid, presence))

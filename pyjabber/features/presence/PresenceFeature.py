@@ -69,10 +69,13 @@ class Presence(PresenceMixin):
         try:
             while True:
                 res: PresenceInternalMessage = await self._internal_queue.get()
-                if res["type"] == PIMType.CLIENT:
-                    pass
-                else:
-                    pass
+                try:
+                    if res["type"] == PIMType.CLIENT:
+                        await self._handle_lost_connection(JID(res["value"]), None)
+                    else:
+                        await self._handle_lost_connection_server(res["value"], None)
+                except Exception:
+                    loguru.logger.exception(f"Presence: error handling {res}")
         except asyncio.CancelledError:
             pass
 
@@ -95,8 +98,8 @@ class Presence(PresenceMixin):
                     return await self._handlers[presence_type](jid, element)
                 else:
                     return await self._handle_directed_presence(jid, element)
-        except Exception as e:
-            loguru.logger.error(e)
+        except Exception:
+            loguru.logger.exception(f"Presence: error handling a presence from {jid}")
 
     async def _handle_subscribe(self, jid: JID, element: ET.Element):
         to_attrib = JID(element.attrib["to"])
@@ -135,8 +138,14 @@ class Presence(PresenceMixin):
                     },
                 )
             )
-            for client in await self._connections.get_transport(JID(to_attrib.bare())):
+            clients = await self._connections.get_transport_online(
+                JID(to_attrib.bare())
+            )
+            for client in clients:
                 client.transport.write(petition)
+            if not clients:
+                # Delivered when the contact sends its initial presence.
+                await self._store_pending_presence(JID(to_attrib.bare()), petition)
 
         res = IQ(id_=element.attrib.get("id"), type_=IQ.TYPE.SET, to=jid.bare())
         query = ET.SubElement(res, "{jabber:iq:roster}query")
@@ -219,6 +228,32 @@ class Presence(PresenceMixin):
                 query.append(roster_push_sender)
                 sender.transport.write(ET.tostring(res))
 
+        if roster_push_receiver is not None:
+            # RFC 6121 §3.1.5-3.1.6: deliver the approval to the subscriber, followed by
+            # the current presence of each available resource of the approving contact.
+            approval = ET.tostring(
+                ET.Element(
+                    "presence",
+                    attrib={
+                        "from": jid.bare(),
+                        "to": to_attrib,
+                        "id": element.attrib.get("id", str(uuid4())),
+                        "type": "subscribed",
+                    },
+                )
+            )
+            available = await self._available_resources(jid)
+            for client in await self._connections.get_transport_online(JID(to_attrib)):
+                client.transport.write(approval)
+                for resource, presence in available.items():
+                    client.transport.write(
+                        self._presence_stanza(
+                            JID(user=jid.user, domain=jid.domain, resource=resource),
+                            client.jid,
+                            presence,
+                        )
+                    )
+
         return None
 
     async def _handle_unsubscribe(self, jid: JID, element: ET.Element):
@@ -282,7 +317,7 @@ class Presence(PresenceMixin):
                 receiver.transport.write(ET.tostring(res))
 
         if roster_push_sender is not None:
-            clients_sender = await self._connections.get_transport(JID(to_attrib))
+            clients_sender = await self._connections.get_transport(JID(jid.bare()))
             if not isinstance(clients_sender, list):
                 clients_sender = [clients_sender]
 
@@ -342,7 +377,7 @@ class Presence(PresenceMixin):
                 receiver.transport.write(ET.tostring(res))
 
         if roster_push_sender is not None:
-            clients_sender = await self._connections.get_transport(JID(to_attrib))
+            clients_sender = await self._connections.get_transport(JID(jid.bare()))
             if not isinstance(clients_sender, list):
                 clients_sender = [clients_sender]
 
@@ -419,96 +454,29 @@ class Presence(PresenceMixin):
             )
             raise Exception
 
-        for contact_item in await self._roster.roster_by_jid(jid):
-            contact = ET.fromstring(contact_item)
-            if contact.attrib.get("subscription") not in ["from", "both"]:
-                continue
+        new_presence = await self._get_present_online(jid)
+        await self._broadcast_presence(jid, new_presence)
 
-            contact_jid = JID(contact.attrib.get("jid"))
-            if contact_jid.domain in AppConfig.app_config.domains:
-                if contact_jid.bare() not in self._online_status:
-                    continue
-
-                resources_online = await self._get_present_online_list(contact_jid)
-                if resources_online is None or not resources_online:
-                    loguru.logger.error(
-                        f"<{str(jid)}> present in online list, "
-                        f"but has not any resource connected."
-                    )
-                    continue
-
-                for resource, presence in resources_online.items():
-                    if presence["presence_type"] == PresenceType.AVAILABLE.value:
-                        contact_client = await self._connections.get_transport(
-                            JID(
-                                user=contact_jid.user,
-                                domain=contact_jid.domain,
-                                resource=resource,
-                            )
-                        )
-                        if not contact_client:
-                            loguru.logger.error(
-                                f"<{contact_jid}{resource}> is in the online list "
-                                f"but cannot retrieve transport"
-                            )
-                            continue
-
-                        presence = ET.Element(
-                            "presence",
-                            attrib={
-                                "from": str(jid),
-                                "to": f"{contact_jid}{resource}",
-                                "type": presence["presence_type"].value,
-                            },
-                        )
-                        if "show" in presence:
-                            show_et = ET.SubElement(presence, "show")
-                            show_et.text = presence["show"]
-                        if "status" in presence:
-                            status_et = ET.SubElement(presence, "status")
-                            status_et.text = presence["status"]
-                        if "priority" in presence:
-                            priority_et = ET.SubElement(presence, "priority")
-                            priority_et.text = presence["priority"]
-
-                        contact_client.transport.write(ET.tostring(presence))
-            else:
-                pass  # TODO: Reroute presence to external server (S2S)
-
-        await self._initial_presence_broadcast(jid)
+        initial = resource_presence_old is None or (
+            resource_presence_old.get("presence_type") == PresenceType.UNAVAILABLE
+        )
+        if initial and new_presence["presence_type"] == PresenceType.AVAILABLE:
+            await self._initial_presence_broadcast(jid)
 
     async def _handle_lost_connection_server(self, host: str, element: Element):
         pass
 
-    async def _handle_lost_connection(self, jid: JID, element: Element):
+    async def _handle_lost_connection(self, jid: JID, element: Union[Element, None]):
+        """
+        A client connection was closed (with or without an unavailable presence):
+        forget that resource and, if it was available, tell the subscribers.
+        """
         resource_presence = await self._remove_present_online(jid)
-        if resource_presence:
-            for contact in await self._roster.roster_by_jid(jid):
-                item = ET.fromstring(contact.get("item"))
-                if item.attrib.get("subscription") not in ["from", "both"]:
-                    continue
-
-                contact_jid = JID(item.attrib.get("jid"))
-                if contact_jid.domain not in AppConfig.app_config.domains:
-                    pass  # TODO: manage remote server foreword
-
-                resources_online_list = await self._connections.get_transport_online(
-                    JID(contact_jid.bare())
-                )
-
-                presence = ET.tostring(
-                    ET.Element(
-                        "presence",
-                        attrib={
-                            "from": str(jid),
-                            "to": contact_jid.bare(),
-                            "type": PresenceType.UNAVAILABLE.value,
-                        },
-                    )
-                )
-                for client in resources_online_list:
-                    jid, transport, _ = client
-                    transport.write(presence)
+        if (
+            resource_presence
+            and resource_presence.get("presence_type") == PresenceType.AVAILABLE
+        ):
+            await self._broadcast_presence(jid, None)
 
     async def _handle_directed_presence(self, jid: JID, element: ET.Element):
         to = JID(element.attrib.get("to"))
