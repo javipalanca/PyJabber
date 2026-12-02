@@ -9,10 +9,9 @@ import sys
 import time
 from typing import Optional, Tuple
 
+from pyjabber.network import CertGenerator
+
 E2E_PATH = os.path.dirname(os.path.abspath(__file__))
-CERTS_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(E2E_PATH)), "pyjabber", "network", "certs"
-)
 
 # No HTTP upload: its HTTP server would take the same port in every process.
 PLUGINS = [
@@ -46,18 +45,23 @@ def wait_for_port(port: int, process: subprocess.Popen, timeout: float = 30):
 class ServerProcess:
     """A pyjabber server running in a subprocess, listening on 127.0.0.1."""
 
-    def __init__(self, host: str, tmp_path, **parameters):
+    def __init__(self, host: str, tmp_path, ca_path=None, **parameters):
         self.host = host
         self.client_port = free_port()
         self.server_port = free_port()
         self.log_path = tmp_path / f"{host}.log"
 
-        # Own cert directory: the CA that signs the certificate of each domain,
-        # and the certificate generated for this one.
+        # Own cert directory. With ``ca_path``, the CA there (a temporary one,
+        # made by the test) signs the certificate of this server, and the server
+        # trusts it for S2S. Otherwise the server generates its own local CA.
         cert_path = tmp_path / f"{host}-certs"
         cert_path.mkdir()
-        for name in ("ca_cert.pem", "ca_key.pem"):
-            shutil.copy(os.path.join(CERTS_PATH, name), cert_path / name)
+        if ca_path is not None:
+            for name in (CertGenerator.CA_CERT, CertGenerator.CA_KEY):
+                shutil.copy(ca_path / name, cert_path / name)
+            parameters.setdefault(
+                "s2s_trusted_cas", [str(ca_path / CertGenerator.CA_CERT)]
+            )
 
         self.parameters = {
             "host": host,

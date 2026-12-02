@@ -122,3 +122,6 @@ mytesting/
 *.pem
 !ca_cert.pem
 !ca_key.pem
+
+# Certificates generated in the default cert path (CA and host)
+pyjabber/network/certs/*.pem

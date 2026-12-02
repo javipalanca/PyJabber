@@ -4,6 +4,7 @@ import os
 import signal
 import ssl
 from concurrent.futures.process import ProcessPoolExecutor
+from typing import List
 
 from loguru import logger
 
@@ -51,10 +52,14 @@ class Server:
         self._bind_addresses = param.bind_addresses
 
         # Certs
-        cert_path = param.cert_path or os.path.join(
-            SERVER_FILE_PATH, "network", "certs"
-        )
+        default_cert_path = os.path.join(SERVER_FILE_PATH, "network", "certs")
+        cert_path = param.cert_path or default_cert_path
         try:
+            if cert_path == default_cert_path:
+                os.makedirs(cert_path, exist_ok=True)
+            # A CA of its own (generated on the first start) signs the certificate
+            # of the host.
+            CertGenerator.ensure_ca(cert_path)
             if not CertGenerator.check_hostname_cert_exists(param.host, cert_path):
                 CertGenerator.generate_hostname_cert(param.host, cert_path)
         except FileNotFoundError as e:
@@ -65,24 +70,27 @@ class Server:
             )
             raise SystemExit
 
-        ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        ssl_context.load_cert_chain(
-            certfile=os.path.join(cert_path, f"{param.host}_cert.pem"),
-            keyfile=os.path.join(cert_path, f"{param.host}_key.pem"),
-        )
+        try:
+            trusted_cas = CertGenerator.check_trusted_cas(param.s2s_trusted_cas)
+        except (OSError, ValueError) as e:
+            logger.error(f"Invalid s2s_trusted_cas: {e}")
+            raise SystemExit
 
         certfile = os.path.join(cert_path, f"{param.host}_cert.pem")
         keyfile = os.path.join(cert_path, f"{param.host}_key.pem")
-        ca_file = os.path.join(cert_path, "ca_cert.pem")
+
+        ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ssl_context.load_cert_chain(certfile=certfile, keyfile=keyfile)
 
         # Server-to-server (RFC 6120 §13.7.2, XEP-0178): both ends present their
-        # certificate and check the other one, against the system CAs and the CA
-        # that signs the generated certificates.
+        # certificate and check the other one, against the system CAs and the CAs
+        # explicitly trusted (s2s_trusted_cas). The local CA is not trusted by
+        # itself: it only proves something to the servers that chose to trust it.
         ssl_context_s2s = self._s2s_ssl_context(
-            ssl.Purpose.SERVER_AUTH, certfile, keyfile, ca_file
+            ssl.Purpose.SERVER_AUTH, certfile, keyfile, trusted_cas
         )
         ssl_context_s2s_incoming = self._s2s_ssl_context(
-            ssl.Purpose.CLIENT_AUTH, certfile, keyfile, ca_file
+            ssl.Purpose.CLIENT_AUTH, certfile, keyfile, trusted_cas
         )
         # A remote server without certificate can still connect: it fails SASL
         # EXTERNAL afterwards, with a proper <not-authorized/> answer.
@@ -137,14 +145,11 @@ class Server:
 
     @staticmethod
     def _s2s_ssl_context(
-        purpose: ssl.Purpose, certfile: str, keyfile: str, ca_file: str
+        purpose: ssl.Purpose, certfile: str, keyfile: str, trusted_cas: List[str]
     ) -> ssl.SSLContext:
-        context = ssl.create_default_context(purpose)
-        # Python >= 3.13 enables strict X.509 checks by default, that the bundled
-        # CA and the certificates it signed do not pass (no key identifiers).
-        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        context = ssl.create_default_context(purpose)  # with the system CAs
         context.load_cert_chain(certfile=certfile, keyfile=keyfile)
-        if os.path.isfile(ca_file):
+        for ca_file in trusted_cas:
             context.load_verify_locations(cafile=ca_file)
         return context
 

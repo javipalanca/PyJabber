@@ -125,3 +125,23 @@ async def test_message_to_an_unreachable_server_is_returned(start_servers):
         assert error["body"] == "anyone?"
     finally:
         await alice.stop()
+
+
+async def test_servers_that_do_not_trust_each_other_do_not_federate(start_servers):
+    # Each server signs its certificate with its own local CA, which the other one
+    # does not trust: the TLS negotiation fails and the message is returned.
+    server_a, server_b = start_servers({A: {}, B: {}}, trust=False)
+    alice = Client(f"alice@{A}")
+    bob = Client(f"bob@{B}")
+    await alice.start(server_a.client_port)
+    await bob.start(server_b.client_port)
+    try:
+        alice.send_message(mto=f"bob@{B}", mbody="hello?", mtype="chat")
+        error = await alice.next_message(type="error")
+        assert error["from"] == f"bob@{B}"
+        assert error["error"]["condition"] == "service-unavailable"
+        assert bob.messages.empty()
+        assert "CERTIFICATE_VERIFY_FAILED" in server_a.log()
+    finally:
+        for client in (alice, bob):
+            await client.stop()

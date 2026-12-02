@@ -25,6 +25,9 @@ class Parameters:
     # Static routes to remote servers (S2S): domain -> (address, port). The domains
     # not listed are reached on their own name, at the standard port 5269.
     s2s_routes: Dict[str, Tuple[str, int]] = {}
+    # CA files (PEM) trusted, besides the system CAs, to authenticate remote
+    # servers (S2S). E.g. the ca_cert.pem of the other servers of a private network.
+    s2s_trusted_cas: List[str] = []
     plugins: List[str] = [
         "http://jabber.org/protocol/disco#info",
         "http://jabber.org/protocol/disco#items",
