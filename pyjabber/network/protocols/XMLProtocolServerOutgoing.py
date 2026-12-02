@@ -19,6 +19,7 @@ class XMLProtocolServerOutgoing(XMLProtocol):
         super().__init__(namespace, connection_timeout)
         self._host = host
         self._server_incoming = False
+        self._lost = False
 
     @property
     def remote_host(self) -> str:
@@ -61,6 +62,15 @@ class XMLProtocolServerOutgoing(XMLProtocol):
             self._transport.write(b"</stream:stream>")
             self._transport.close()
 
+    def tls_failed(self, exc: Exception):
+        """
+        The TLS handshake failed. Python < 3.11 closes the socket without calling
+        connection_lost (the TLS session was never established), so it is called
+        here; connection_lost ignores the second call of newer versions.
+        """
+        self.close_stream()
+        self.connection_lost(exc)
+
     def connection_timeout(self):
         logger.info(f"Closing idle connection to <{self._host}>")
         self.close_stream()
@@ -72,8 +82,9 @@ class XMLProtocolServerOutgoing(XMLProtocol):
         :param exc: Exception that caused the connection to close
         :type exc: Exception
         """
-        if self._timeout_flag:
+        if self._timeout_flag or self._lost:
             return
+        self._lost = True
 
         logger.info(f"Connection lost to <{self._host}> ({self._peer}): {exc or ''}")
 

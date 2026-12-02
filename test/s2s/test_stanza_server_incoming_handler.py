@@ -53,7 +53,8 @@ def stanza(xml):
             b"host-unknown",
         ),
         (
-            f"<db:result xmlns:db='jabber:server:dialback' from='{REMOTE}' to='{HOST}'/>",
+            "<db:result xmlns:db='jabber:server:dialback' "
+            f"from='{REMOTE}' to='{HOST}'/>",
             b"unsupported-stanza-type",
         ),
     ],

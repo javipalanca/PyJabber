@@ -2516,7 +2516,8 @@ test = [
     { name = "pytest-asyncio", version = "1.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "pytest-asyncio", version = "1.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "pytest-cov" },
-    { name = "slixmpp" },
+    { name = "slixmpp", version = "1.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "slixmpp", version = "1.12.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 
 [package.metadata]
@@ -2539,7 +2540,8 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=5.0.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "ruff", marker = "extra == 'dev'" },
-    { name = "slixmpp", marker = "extra == 'test'", specifier = ">=1.8.6" },
+    { name = "slixmpp", marker = "python_full_version >= '3.10' and extra == 'test'", specifier = ">=1.8.6" },
+    { name = "slixmpp", marker = "python_full_version < '3.10' and extra == 'test'", specifier = ">=1.8.6,<1.12" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=7.1.2" },
     { name = "sphinx-autodoc-typehints", marker = "extra == 'docs'", specifier = ">=2.0.1" },
     { name = "sphinx-wagtail-theme", marker = "extra == 'docs'", specifier = ">=6.3.0" },
@@ -2957,11 +2959,52 @@ wheels = [
 
 [[package]]
 name = "slixmpp"
+version = "1.11.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version < '3.10'",
+]
+dependencies = [
+    { name = "aiodns", version = "3.6.1", source = { registry = "https://pypi.org/simple" } },
+    { name = "pyasn1" },
+    { name = "pyasn1-modules" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/dc/e3/7aea6817cc0aff7fd2c930b2a6ca380982638f346a8b7487a156034497aa/slixmpp-1.11.0.tar.gz", hash = "sha256:850c5f3b1964a507425a5192768b5963a787909afa337c64911bf86d1d2eacf3", size = 710258, upload-time = "2025-09-01T22:27:24.021Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ff/dc/68a8934109d9bf02b79af98f593fde1430cdec4627535b9b9dae19860f60/slixmpp-1.11.0-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:f336d39cd792bcc76a7ec88d04787695a5b9c16ac6dc21fd83ae743b3fc93c03", size = 918245, upload-time = "2025-09-01T22:26:52.801Z" },
+    { url = "https://files.pythonhosted.org/packages/03/6e/bb3134c343410a4024b846e98d73ac331f810a7feec034fc4111692e55a7/slixmpp-1.11.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6d9829a53a204cec004212f1dd0d485e2078290fd2926e23b99563178bfa3962", size = 932381, upload-time = "2025-09-01T22:26:54.392Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/0b/f8d95e2f566c491ff433a321f24e6e1fbadd70ddeb891ab235e4f1cbc1a4/slixmpp-1.11.0-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:83e03989acf6f677cdb8b3db94a91c33219b913a76fd8c2355168d9e59a020d1", size = 1048422, upload-time = "2025-09-01T22:26:56.234Z" },
+    { url = "https://files.pythonhosted.org/packages/48/b6/ddf3e526bbcc0982fe0b4bfdf8882ff28a3a6db68df457044131ff6e6af2/slixmpp-1.11.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:1f4bd636c558f35b5fd0036c5ca598f7767b9aeb5f9f0a0665df3c78beba5e58", size = 1015991, upload-time = "2025-09-01T22:26:58.329Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/2c/4d39cd5d138340dc5e9540020549ef2210ada792fa818d6d80fcf622428d/slixmpp-1.11.0-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:364d402ac28117255efa8f7ff75e513d21e282bdd6c1330d31db4a045cf71866", size = 918215, upload-time = "2025-09-01T22:27:00.099Z" },
+    { url = "https://files.pythonhosted.org/packages/57/49/c34a4307cbbfec0aa1029d453661e69278b407b5fd13fab482e34fe96771/slixmpp-1.11.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b57c625efb3557498426fcf98cec106ebd790a0e4953ea2911fef974011d7475", size = 932517, upload-time = "2025-09-01T22:27:01.545Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/ab/620bc1604c5b54073b3bfff0e2ea1cc4396f6fe95810db9537ef1c6662d1/slixmpp-1.11.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:cd4e3643754a349cb692f95e722a1fdf42e34668100a1578a5993f816f588afd", size = 1048240, upload-time = "2025-09-01T22:27:02.87Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/c7/d39c20cefa2a840d894d422cb16622887949ed0b25920619a7b49a9cbc06/slixmpp-1.11.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:33ca43b19a669742d57d21b75da11cc3be84fb94ffa3956d388eda7fcd156320", size = 1016004, upload-time = "2025-09-01T22:27:04.124Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/86/d92182a6e158f08489b8126abdd61866fcad211fb05b186b1c57afb6ac5d/slixmpp-1.11.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b7436adc40a2fd4ecd2d1b5171d3e38511b6ebdd0a75013e1da39b2970a4d5b5", size = 918703, upload-time = "2025-09-01T22:27:05.463Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/6e/d3f9578e58a7df898217fe52afa9220336f01a4be82557a6ff8e906568cd/slixmpp-1.11.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ea7229d9655c2f42c5d7a32685b26d7c29015ba548e6507a20a5d95e33cddfba", size = 932398, upload-time = "2025-09-01T22:27:07.253Z" },
+    { url = "https://files.pythonhosted.org/packages/31/76/4742dd4565a4a69c2f8582aadc481e7275b64f0b76bcac50a7e06e655b4e/slixmpp-1.11.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:037aad408936c3aabbe3ced894c22370726e29e53fb316074e713f9f6adc5245", size = 1047952, upload-time = "2025-09-01T22:27:09.013Z" },
+    { url = "https://files.pythonhosted.org/packages/97/63/fe6a3b817be8fc84f26dc295cf085f387cde727f6eb806e2e5ca752ca39c/slixmpp-1.11.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:0c51c765080389134be05ddd3006b846f506f61a40597bf8f93487182bc6fc6e", size = 1015225, upload-time = "2025-09-01T22:27:10.638Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/06/5083b69d9d84c9ad2adc208a351a67839c42de63508fc18c74fe9e80a11c/slixmpp-1.11.0-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:bac94858278124ac0c7d84cc9065169a52e6a6e6af20f1437e73ef8da474f99f", size = 917807, upload-time = "2025-09-01T22:27:11.905Z" },
+    { url = "https://files.pythonhosted.org/packages/27/6c/e0d9fdb4f9636f87d2266b91c107881c27e9cfe219c8c8d98a5b30740056/slixmpp-1.11.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ab0931334a7b8c3c61ebc949a990e910bc4136c96050ef3493e6a53843d6dbc9", size = 931688, upload-time = "2025-09-01T22:27:13.265Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/31/f8f434cbf716c65a276e49ac029a6a9cca770286f1e48746edab8b145ee4/slixmpp-1.11.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:45bc639c1572745c7d870f33fe29d43edb0b85a631ee2f2f8545023772c5e42f", size = 1047343, upload-time = "2025-09-01T22:27:14.605Z" },
+    { url = "https://files.pythonhosted.org/packages/39/93/3466d3d283812f1ae8c057c6237483c5d6cac7297f4e827a1455ea66122c/slixmpp-1.11.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:dbf7db650ab357636fda2da6106fd11d4c61b62ff3c5b9dcc1eba07d22ba092b", size = 1014685, upload-time = "2025-09-01T22:27:16.226Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/40/2547466cfeb08f093fc98b139c0cad826eb7817d1a3d9f5ddd4690a2f5df/slixmpp-1.11.0-cp39-cp39-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:4a784dfb7ac5b2200f099c12dcd4785b59eaffb2dbee7ba6c94471fa2c3d05b1", size = 918469, upload-time = "2025-09-01T22:27:17.561Z" },
+    { url = "https://files.pythonhosted.org/packages/72/9a/c75b40e7ab1479de48c5bff12116f0f65ec527d80feca4de1b8372c97635/slixmpp-1.11.0-cp39-cp39-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:71149e68f7bd7da72c1100995b982843c537a210f7c2336ef94eab709acbd721", size = 932826, upload-time = "2025-09-01T22:27:19.092Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/88/dc7037c3985c828246eb1ead7733cd67d826c4f369f992794d9f81e38d2a/slixmpp-1.11.0-cp39-cp39-musllinux_1_2_aarch64.whl", hash = "sha256:32ba0b357eabfb9abd573bdc90334754a442e94a4c511c1c5d94ccd07c5ab1c4", size = 1048644, upload-time = "2025-09-01T22:27:20.433Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/7c/b2268b6c9769728257d7ec8fed10c0c684876a5f4f6d9dcf7ba7862f771b/slixmpp-1.11.0-cp39-cp39-musllinux_1_2_x86_64.whl", hash = "sha256:161ab05e6787058a33d57e36a5bb2242f367c7651191860faad1230f97d7962b", size = 1016152, upload-time = "2025-09-01T22:27:22.384Z" },
+]
+
+[[package]]
+name = "slixmpp"
 version = "1.12.0"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.14'",
+    "python_full_version >= '3.12' and python_full_version < '3.14'",
+    "python_full_version == '3.11.*'",
+    "python_full_version == '3.10.*'",
+]
 dependencies = [
-    { name = "aiodns", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "aiodns", version = "4.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "aiodns", version = "4.0.0", source = { registry = "https://pypi.org/simple" } },
     { name = "pyasn1" },
     { name = "pyasn1-modules" },
 ]

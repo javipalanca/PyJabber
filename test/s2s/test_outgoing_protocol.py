@@ -69,3 +69,25 @@ async def test_connection_lost(protocol, ready):
         assert protocol.queue.get_nowait() == FailedRemoteConnectionWrapper(
             REMOTE, "service-unavailable"
         )
+
+
+async def test_tls_failure_cleans_up_once(protocol):
+    # Python < 3.11 never calls connection_lost when the TLS handshake fails;
+    # newer versions call it too: the clean-up must happen exactly once.
+    protocol._peer = PEER
+    protocol._xml_parser = MagicMock()
+    protocol._transport = transport = open_transport(PEER)
+    protocol._connection_manager.close_server.return_value = Server(
+        REMOTE, MagicMock(), False
+    )
+
+    protocol.tls_failed(OSError("certificate verify failed"))
+    protocol.connection_lost(None)
+    await asyncio.gather(*protocol._task_set)
+
+    transport.close.assert_called_once()
+    protocol._connection_manager.close_server.assert_awaited_once_with(PEER)
+    assert protocol.queue.get_nowait() == FailedRemoteConnectionWrapper(
+        REMOTE, "service-unavailable"
+    )
+    assert protocol.queue.empty()

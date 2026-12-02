@@ -11,6 +11,12 @@ from pyjabber.network import CertGenerator as CG
 HOST = "example.com"
 
 
+def assert_owner_only(path):
+    # Windows has no POSIX permission bits: os.stat reports 0o666/0o444 only
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
 def load(path) -> x509.Certificate:
     with open(path, "rb") as f:
         return x509.load_pem_x509_certificate(f.read())
@@ -41,7 +47,7 @@ def test_generate_ca(cert_path):
     assert ca.extensions.get_extension_for_class(x509.KeyUsage).value.key_cert_sign
     assert ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
     ca.verify_directly_issued_by(ca)  # self-signed
-    assert stat.S_IMODE(os.stat(cert_path / CG.CA_KEY).st_mode) == 0o600
+    assert_owner_only(cert_path / CG.CA_KEY)
 
 
 def test_each_ca_is_different(tmp_path):
@@ -98,7 +104,7 @@ def test_generate_hostname_cert(cert_path):
     assert aki.key_identifier == ski.digest
 
     key_file = cert_path / f"{HOST}_key.pem"
-    assert stat.S_IMODE(os.stat(key_file).st_mode) == 0o600
+    assert_owner_only(key_file)
     key = serialization.load_pem_private_key(key_file.read_bytes(), password=None)
     assert key.public_key() == cert.public_key()
 

@@ -109,7 +109,11 @@ class StreamServerNegotiator(StreamNegotiator):
                 server_hostname=self._remote_host,
             )
         except OSError as e:  # includes ssl.SSLError and ConnectionResetError
-            return await self._abort(f"TLS error: {e}")
+            logger.warning(
+                f"Closing the stream to <{self._remote_host}>: TLS error: {e}"
+            )
+            self._protocol.tls_failed(e)
+            return Signal.FORCE_CLOSE
 
         if transport_proxy_is_used:
             new_transport = TransportProxy(new_transport, self._peer, server=True)

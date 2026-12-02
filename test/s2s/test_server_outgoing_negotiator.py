@@ -1,5 +1,6 @@
 """Negotiation of the streams opened to remote servers (initiating entity)."""
 
+import ssl
 import xml.etree.ElementTree as ET
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -113,9 +114,11 @@ async def test_negotiation_failures_close_the_stream(negotiator, config, steps):
 
 async def test_tls_error_closes_the_stream(negotiator):
     await negotiator.handle_open_stream(features(starttls()))
+    error = ssl.SSLCertVerificationError("certificate verify failed")
     loop = MagicMock()
-    loop.start_tls = AsyncMock(side_effect=ConnectionResetError())
+    loop.start_tls = AsyncMock(side_effect=error)
     with patch(f"{MODULE}.asyncio.get_running_loop", return_value=loop):
         result = await negotiator.handle_open_stream(ET.Element(f"{{{TLS_NS}}}proceed"))
     assert result == Signal.FORCE_CLOSE
-    negotiator._protocol.close_stream.assert_called_once()
+    # The protocol is told directly: Python < 3.11 does not call connection_lost
+    negotiator._protocol.tls_failed.assert_called_once_with(error)
