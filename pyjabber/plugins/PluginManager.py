@@ -45,7 +45,7 @@ class PluginManager:
         try:
             child = element[0]
         except IndexError:
-            if element.attrib["type"] == "result":
+            if element.attrib.get("type") == "result":
                 return None  # Safe return. Nothing to process
             else:
                 return SE.bad_request()

@@ -4,9 +4,9 @@ from typing import Union
 
 from sqlalchemy import and_, delete, insert, select, update
 
-from pyjabber import AppConfig
 from pyjabber.db.database import DB
 from pyjabber.db.model import Model
+from pyjabber.network.ConnectionManager import ConnectionManager
 from pyjabber.plugins.roster.types import RosterInMemory
 from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stanzas.IQ import IQ
@@ -79,43 +79,48 @@ class Roster:
 
         new_item = query.findall("{jabber:iq:roster}item")
 
-        if len(new_item) != 1:
+        if len(new_item) != 1 or not new_item[0].attrib.get("jid"):
             return SE.invalid_xml()
 
         new_item = new_item[0]
+        remove = new_item.attrib.get("subscription") == "remove"
+        match_entry = await self.search_contact(jid, new_item.attrib["jid"])
 
-        roster = await self._roster_memory_get(jid)
-        if roster:
-            match_entry = next(
-                (
-                    e
-                    for e in roster
-                    if ET.fromstring(e["roster_item"]).get("jid")
-                    == new_item.attrib.get("jid")
-                ),
-                None,
-            )
-            if match_entry:
-                if new_item.attrib.get("subscription") == "remove":
-                    await self._delete_item_from_database(jid, match_entry["id"])
-                    await self._roster_memory_delete(jid, match_entry["id"])
-                else:
-                    updated_item = await self._update_item_from_database(
-                        jid, match_entry["id"], new_item
-                    )
-                    await self._roster_memory_update(
-                        jid, match_entry["id"], updated_item
-                    )
+        # RFC 6121 §2.1.2: 'subscription' and 'ask' are managed by the server.
+        for attrib in ("subscription", "ask"):
+            new_item.attrib.pop(attrib, None)
+
+        if match_entry:
+            contact_id, current_item = match_entry
+            if remove:
+                await self._delete_item_from_database(jid, contact_id)
+                await self._roster_memory_delete(jid, contact_id)
+                new_item.attrib["subscription"] = "remove"
             else:
-                await self._create_item_into_database(jid, new_item)
+                for attrib in ("subscription", "ask"):
+                    if attrib in current_item.attrib:
+                        new_item.attrib[attrib] = current_item.attrib[attrib]
+                await self.update_contact(jid, contact_id, new_item)
+        elif remove:
+            return SE.item_not_found()
         else:
+            new_item.attrib["subscription"] = "none"
             created_id, created_item = await self._create_item_into_database(
                 jid, new_item
             )
             await self._roster_memory_insert(jid, created_id, created_item)
 
+        await self._roster_push(jid, new_item)
         res = IQ(id_=element.attrib.get("id"), type_=IQ.TYPE.RESULT)
         return ET.tostring(res)
+
+    @staticmethod
+    async def _roster_push(jid: JID, item: ET.Element):
+        """RFC 6121 §2.1.6: send the changed item to the user's online resources."""
+        for client in await ConnectionManager().get_transport_online(JID(jid.bare())):
+            push = IQ(to=str(client.jid), type_=IQ.TYPE.SET)
+            ET.SubElement(push, "{jabber:iq:roster}query").append(item)
+            client.transport.write(ET.tostring(push))
 
     async def handle_result(self, _, __):
         """
@@ -207,17 +212,10 @@ class Roster:
 
     async def _roster_memory_delete(self, jid: JID, id_roster: str):
         async with self._lock:
-            if jid.bare() in self._roster_in_memory:
-                index = next(
-                    (
-                        index
-                        for (index, d) in enumerate(self._roster_in_memory)
-                        if d["id"] == id_roster
-                    ),
-                    None,
-                )
-                if index:
-                    self._roster_in_memory[jid.bare()].pop(index)
+            entries = self._roster_in_memory.get(jid.bare(), [])
+            self._roster_in_memory[jid.bare()] = [
+                e for e in entries if e["id"] != id_roster
+            ]
 
     async def _load_roster_in_memory(self):
         """
@@ -245,13 +243,10 @@ class Roster:
     async def _delete_item_from_database(jid: JID, id_roster):
         async with await DB.connection_async() as con:
             query = delete(Model.Roster).where(
-                and_(
-                    Model.Roster.c.jid == jid.bare(), Model.Roster.c.id == id_roster
-                ).returning(Model.Roster.c.roster_item)
+                and_(Model.Roster.c.jid == jid.bare(), Model.Roster.c.id == id_roster)
             )
             await con.execute(query)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+            await con.commit()
 
     @staticmethod
     async def _update_item_from_database(jid: JID, id_roster, new_item):
@@ -266,14 +261,10 @@ class Roster:
                 .values({"roster_item": ET.tostring(new_item).decode()})
                 .returning(Model.Roster.c.roster_item)
             )
-            try:
-                res = await con.execute(query)
-            except Exception:
-                print(1)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+            res = (await con.execute(query)).first()
+            await con.commit()
 
-            return res.first()[0]
+            return res[0] if res else None
 
     @staticmethod
     async def _create_item_into_database(jid: JID, new_item):
@@ -285,14 +276,9 @@ class Roster:
                 )
                 .returning(Model.Roster.c.id, Model.Roster.c.roster_item)
             )
-            try:
-                res = await con.execute(query)
-            except Exception as e:
-                print(e)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+            res = (await con.execute(query)).first()
+            await con.commit()
 
-            res = res.first()
             if res:
                 id_res, item_res = res
                 return id_res, item_res

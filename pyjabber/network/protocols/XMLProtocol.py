@@ -10,9 +10,10 @@ from pyjabber import AppConfig
 from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.features.presence.Wrappers import PIMType, PresenceInternalMessage
 from pyjabber.network.ConnectionManager import ConnectionManager
-from pyjabber.network.parsers.XMLParser import XMLParser
+from pyjabber.network.parsers.XMLParser import NotWellFormedStream, XMLParser
 from pyjabber.network.StreamAlivenessMonitor import StreamAlivenessMonitor
 from pyjabber.network.utils.TransportProxy import TransportProxy
+from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.handlers.ServerStanzaHandler import ServerStanzaHandler
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError
 from pyjabber.stream.negotiators.ServerIncomingStreamNegotiator import (
@@ -83,14 +84,15 @@ class XMLProtocol(asyncio.Protocol):
 
     def connection_made(self, transport):
         """
-        Called when a client or another protocols opens a TCP connection to the protocols
+        Called when a client or another server opens a TCP connection
 
         :param transport: The transport object for the connection
         :type transport: asyncio.Transport
         """
         self._peer = transport.get_extra_info("peername")
         logger.info(
-            f"{'Server c' if self._server_incoming else 'C'}onnection from <{self._peer}>"
+            f"{'Server c' if self._server_incoming else 'C'}onnection "
+            f"from <{self._peer}>"
         )
 
         if self._connection_timeout:
@@ -131,7 +133,7 @@ class XMLProtocol(asyncio.Protocol):
 
     def connection_lost(self, exc):
         """
-        Called when a client or another protocols closes a TCP connection to the protocols
+        Called when a client or another server closes a TCP connection
 
         :param exc: Exception that caused the connection to close
         :type exc: Exception
@@ -160,9 +162,6 @@ class XMLProtocol(asyncio.Protocol):
 
         else:
             task_jid = asyncio.create_task(self._connection_manager.get_jid(self._peer))
-            self._task_set.add(
-                asyncio.create_task(self._connection_manager.get_jid(self._peer))
-            )
             self._task_set.add(task_jid)
             task_jid.add_done_callback(self._presence_connection_closed_jid_callback)
 
@@ -187,6 +186,11 @@ class XMLProtocol(asyncio.Protocol):
             self._xml_parser.feed(data)
         except SAXParseException:
             logger.warning(f"<{self._peer}> sent unparsable data")
+            self._transport.close()
+        except NotWellFormedStream as e:
+            # Used to escape to the event loop ("Fatal error on SSL protocol").
+            logger.warning(f"<{self._peer}> sent data that is not a valid stream: {e}")
+            self._transport.write(SE.not_well_formed())
             self._transport.close()
         except InternalServerError:
             self._transport.close()

@@ -30,7 +30,8 @@ SERVER_FILE_PATH = os.path.dirname(os.path.abspath(__file__))
 class Server:
     """Server class
 
-    :param param: Instance of Parameter class, with all the configuration available for the protocols. If not provided,
+    :param param: Instance of Parameter class, with all the configuration available
+        for the server. If not provided,
     a default profile will be loaded
     """
 
@@ -57,7 +58,8 @@ class Server:
                 CertGenerator.generate_hostname_cert(param.host, cert_path)
         except FileNotFoundError as e:
             logger.error(
-                f"{e.__class__.__name__}: Pass an existing directory in your system to load the certs. "
+                f"{e.__class__.__name__}: Pass an existing directory in your system "
+                "to load the certs. "
                 f"Closing protocols"
             )
             raise SystemExit
@@ -161,7 +163,8 @@ class Server:
 
             logger.info(f"Client domain => {self._host}")
             logger.info(
-                f"Server is listening clients on {[s.getsockname() for s in self._client_listener.sockets if s]}"
+                "Server is listening clients on "
+                f"{[s.getsockname() for s in self._client_listener.sockets if s]}"
             )
 
             try:
@@ -181,13 +184,14 @@ class Server:
                 raise SystemExit
 
             logger.info(
-                f"Server is listening servers on {[s.getsockname() for s in self._server_listener.sockets if s]}"
+                "Server is listening servers on "
+                f"{[s.getsockname() for s in self._server_listener.sockets if s]}"
             )
             logger.success("Server started...")
             self._ready.set()
 
             while True:
-                # Keep the coroutine alive, in order to catch the CancelledError exception
+                # Keep the coroutine alive, to catch the CancelledError exception
                 await asyncio.sleep(3600)
 
         except asyncio.CancelledError:

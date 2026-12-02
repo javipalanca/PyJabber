@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, List, Union
+from typing import TYPE_CHECKING, Callable, List, Union
 from xml.etree import ElementTree as ET
 
 from sqlalchemy import and_, delete, insert, select, update
@@ -17,47 +17,42 @@ if TYPE_CHECKING:
 else:
     BaseClass = object
 
+PUBSUB_NS = "http://jabber.org/protocol/pubsub"
+PUBSUB_OWNER_NS = "http://jabber.org/protocol/pubsub#owner"
+
 
 class PubSubMixin(BaseClass):
+    """
+    Storage of the PubSub service.
+
+    The state lives in memory (``_nodes``, ``_subscribers`` and ``_node_items``, the
+    source of truth while the server runs) and is persisted in the database. The
+    ``*_memory`` methods must be called with ``self._lock`` NOT held; they take it.
+    """
+
     async def _update_memory_from_database(self):
         """
-        Initialize the PubSub shared memory with the node and subscriptions information.
-        This method is intended to be used ONLY AND ONCE in the configuration and
-        initialization of the server. Posterior executions may result in the lost of
-        consistency in the current execution and future ones.
+        Load nodes, subscriptions and items from the database into memory.
+        Intended to be used ONLY ONCE, when the server starts.
         """
         async with await DB.connection_async() as con:
-            async with self._lock:
-                query = select(Model.Pubsub)
-                res = await con.execute(query)
-                self._nodes.clear()
-                self._nodes.extend(
-                    [
-                        Node(
-                            node=row.node,
-                            owner=row.owner,
-                            name=row.name,
-                            type=row.type,
-                            max_items=row.max_items,
-                        )
-                        for row in res.all()
-                    ]
-                )
+            nodes = (await con.execute(select(Model.Pubsub))).all()
+            subscribers = (await con.execute(select(Model.PubsubSubscribers))).all()
+            items = (await con.execute(select(Model.PubsubItems))).all()
 
-                query = select(Model.PubsubSubscribers)
-                res = await con.execute(query)
-                self._subscribers.clear()
-                self._subscribers.extend(
-                    [
-                        Subscriber(
-                            node=row.node,
-                            jid=row.jid,
-                            subid=row.subid,
-                            subscription=row.subscription,
-                            affiliation=row.affiliation,
-                        )
-                        for row in res.all()
-                    ]
+        async with self._lock:
+            self._nodes.clear()
+            self._nodes.extend(Node(**row._asdict()) for row in nodes)
+
+            self._subscribers.clear()
+            self._subscribers.extend(Subscriber(**row._asdict()) for row in subscribers)
+
+            self._node_items.clear()
+            for node in self._nodes:
+                self._node_items[node["node"]] = []
+            for row in items:
+                self._node_items.setdefault(row.node, []).append(
+                    NodeItem(**row._asdict())
                 )
 
     ###################################
@@ -66,47 +61,36 @@ class PubSubMixin(BaseClass):
 
     async def _insert_pubsub_node_memory(self, item: Node) -> Union[Node, None]:
         """
-        Inserts a new node in the PubSub memory.
-        If an item with the node already exists, it will not overwrite it.
+        Inserts a new node in memory (with an empty list of items).
+        If the node already exists, it is not overwritten and None is returned.
         """
         async with self._lock:
-            already_present = any(n["node"] == item["node"] for n in self._nodes)
-            if already_present:
+            if any(n["node"] == item["node"] for n in self._nodes):
                 return None
-
             self._nodes.append(item)
+            self._node_items.setdefault(item["node"], [])
             return item
 
     async def _update_pubsub_node_memory(self, item: Node) -> Union[Node, None]:
-        """
-        Updates an existing node in the PubSub memory.
-        If an item with the node already exists, it will overwrite it.
-        """
         async with self._lock:
-            index = next(
-                (i for i, n in enumerate(self._nodes) if n["node"] == item["node"]),
-                None,
-            )
-            if index is None:
-                return None
-
-            self._nodes[index] = item
-            return item
+            for i, n in enumerate(self._nodes):
+                if n["node"] == item["node"]:
+                    self._nodes[i] = item
+                    return item
+            return None
 
     async def _delete_pubsub_node_memory(self, node: str) -> Union[Node, None]:
-        """
-        Deletes node in the PubSub memory.
-        If the node is not present, it will return None.
-        """
+        """Deletes a node, its items and its subscriptions from memory."""
         async with self._lock:
-            index, item = next(
-                ((i, n) for i, n in enumerate(self._nodes) if n["node"] == node), None
-            )
-            if index is None:
-                return None
-
-            self._nodes.pop(index)
-            return item
+            for i, n in enumerate(self._nodes):
+                if n["node"] == node:
+                    self._nodes.pop(i)
+                    self._node_items.pop(node, None)
+                    self._subscribers[:] = [
+                        s for s in self._subscribers if s["node"] != node
+                    ]
+                    return n
+            return None
 
     @staticmethod
     async def _insert_pubsub_node_database(item: Node) -> Union[Node, None]:
@@ -114,81 +98,74 @@ class PubSubMixin(BaseClass):
             query = (
                 insert(Model.Pubsub)
                 .values(
-                    {
-                        "node": item["node"],
-                        "owner": item["owner"],
-                        "name": item["name"],
-                        "type": item["type"],
-                        "max_items": item["max_items"],
-                    }
+                    node=item["node"],
+                    owner=item["owner"],
+                    name=item["name"],
+                    type=item["type"],
+                    max_items=item["max_items"],
                 )
                 .returning(Model.Pubsub)
             )
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return Node(**row._asdict())
-            return None
+            return Node(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _update_pubsub_node_database(item: Node) -> Union[Node, None]:
         async with await DB.connection_async() as con:
             query = (
                 update(Model.Pubsub)
+                .where(Model.Pubsub.c.node == item["node"])
                 .values(
-                    {
-                        "node": item["node"],
-                        "owner": item["owner"],
-                        "name": item["name"],
-                        "type": item["type"],
-                        "max_items": item["max_items"],
-                    }
+                    owner=item["owner"],
+                    name=item["name"],
+                    type=item["type"],
+                    max_items=item["max_items"],
                 )
                 .returning(Model.Pubsub)
             )
-            res = await con.execute(query)
-            row = res.first()
-
-            if row is not None:
-                return Node(**row._asdict())
-            else:
-                return None
+            row = (await con.execute(query)).first()
+            await con.commit()
+            return Node(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _delete_pubsub_node_database(node: str) -> Union[Node, None]:
+        """Deletes a node, its items and its subscriptions from the database."""
         async with await DB.connection_async() as con:
-            query_items = delete(Model.PubsubItems).where(
-                Model.PubsubItems.c.node == node
+            await con.execute(
+                delete(Model.PubsubItems).where(Model.PubsubItems.c.node == node)
             )
-            await con.execute(query_items)
-
+            await con.execute(
+                delete(Model.PubsubSubscribers).where(
+                    Model.PubsubSubscribers.c.node == node
+                )
+            )
             query = (
                 delete(Model.Pubsub)
                 .where(Model.Pubsub.c.node == node)
                 .returning(Model.Pubsub)
             )
-            res = await con.execute(query)
-            row = res.first()
-
-            if row is not None:
-                return Node(**row._asdict())
-            else:
-                return None
+            row = (await con.execute(query)).first()
+            await con.commit()
+            return Node(**row._asdict()) if row is not None else None
 
     ###################################
     ############### SUBS ##############
     ###################################
 
-    async def _insert_pubsub_sub_memory(self, item: Node) -> Union[Node, None]:
+    async def _insert_pubsub_sub_memory(
+        self, item: Subscriber
+    ) -> Union[Subscriber, None]:
+        """
+        Inserts a subscription in memory. A JID has at most one subscription per node:
+        if it already exists, nothing is inserted and None is returned.
+        """
         async with self._lock:
-            node_match = next(
-                (n for n in self._subscribers if n["node"] == item["node"]), None
-            )
-            if node_match:
+            if any(
+                s["node"] == item["node"] and s["jid"] == item["jid"]
+                for s in self._subscribers
+            ):
                 return None
-
             self._subscribers.append(item)
             return item
 
@@ -196,48 +173,25 @@ class PubSubMixin(BaseClass):
         self, item: Subscriber
     ) -> Union[Subscriber, None]:
         async with self._lock:
-            index_match, node_match = next(
-                (
-                    n
-                    for n in self._subscribers
-                    if n["node"] == item["node"] and n["jid"] == item["jid"]
-                ),
-                None,
-            )
-            if node_match:
-                self._subscribers[index_match] = item
-                return item
-
+            for i, s in enumerate(self._subscribers):
+                if s["node"] == item["node"] and s["jid"] == item["jid"]:
+                    self._subscribers[i] = item
+                    return item
             return None
 
     async def _delete_pubsub_sub_memory(
         self, node: str, jid: JID, subid: Union[str, None] = None
     ) -> Union[Subscriber, None]:
+        """Deletes the subscription of ``jid`` to ``node`` (and ``subid`` if given)."""
         async with self._lock:
-            if subid:
-                sub_index, sub_item = next(
-                    (
-                        (i, v)
-                        for i, v in enumerate(self._subscribers)
-                        if v["subid"] == subid
-                    ),
-                    None,
-                )
-            else:
-                sub_index, sub_item = next(
-                    (
-                        (i, v)
-                        for i, v in enumerate(self._subscribers)
-                        if v["node"] == node and v["jid"] == jid.bare()
-                    ),
-                    None,
-                )
-
-            if not sub_index:
-                return None
-
-            self._subscribers.pop(sub_index)
-            return sub_item
+            for i, s in enumerate(self._subscribers):
+                if (
+                    s["node"] == node
+                    and s["jid"] == jid.bare()
+                    and (subid is None or s["subid"] == subid)
+                ):
+                    return self._subscribers.pop(i)
+            return None
 
     @staticmethod
     async def _insert_pubsub_sub_database(
@@ -247,116 +201,90 @@ class PubSubMixin(BaseClass):
             query = (
                 insert(Model.PubsubSubscribers)
                 .values(
-                    {
-                        "node": subscriber["node"],
-                        "jid": subscriber["jid"],
-                        "subid": subscriber["subid"],
-                        "subscription": subscriber["subscription"],
-                        "affiliation": subscriber["affiliation"],
-                    }
+                    node=subscriber["node"],
+                    jid=subscriber["jid"],
+                    subid=subscriber["subid"],
+                    subscription=subscriber["subscription"],
+                    affiliation=subscriber["affiliation"],
                 )
                 .returning(Model.PubsubSubscribers)
             )
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return Subscriber(**row._asdict())
-            else:
-                return None
+            return Subscriber(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _update_pubsub_sub_database(item: Subscriber) -> Union[Subscriber, None]:
         async with await DB.connection_async() as con:
             query = (
                 update(Model.PubsubSubscribers)
+                .where(
+                    and_(
+                        Model.PubsubSubscribers.c.node == item["node"],
+                        Model.PubsubSubscribers.c.jid == item["jid"],
+                        Model.PubsubSubscribers.c.subid == item["subid"],
+                    )
+                )
                 .values(
-                    {
-                        "node": item["node"],
-                        "jid": item["jid"],
-                        "subscription": item["subscription"],
-                        "affiliation": item["affiliation"],
-                        "subid": item["subid"],
-                    }
+                    subscription=item["subscription"],
+                    affiliation=item["affiliation"],
                 )
                 .returning(Model.PubsubSubscribers)
             )
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return Subscriber(**row._asdict())
-            else:
-                return None
+            return Subscriber(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _delete_pubsub_sub_database(item: Subscriber) -> Union[Subscriber, None]:
         async with await DB.connection_async() as con:
-            query = delete(Model.PubsubSubscribers).where(
-                and_(
-                    Model.PubsubSubscribers.c.node == item["node"],
-                    Model.PubsubSubscribers.c.jid == JID(item["jid"]).bare(),
-                    Model.PubsubSubscribers.c.subid == item["subid"],
+            query = (
+                delete(Model.PubsubSubscribers)
+                .where(
+                    and_(
+                        Model.PubsubSubscribers.c.node == item["node"],
+                        Model.PubsubSubscribers.c.jid == JID(item["jid"]).bare(),
+                        Model.PubsubSubscribers.c.subid == item["subid"],
+                    )
                 )
+                .returning(Model.PubsubSubscribers)
             )
-
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return Subscriber(**row._asdict())
-            else:
-                return None
+            return Subscriber(**row._asdict()) if row is not None else None
 
     ###################################
     ############### ITEM ##############
     ###################################
 
-    async def _insert_pubsub_item_memory(self, item: NodeItem) -> Union[NodeItem, None]:
+    async def _insert_pubsub_item_memory(self, item: NodeItem) -> NodeItem:
         async with self._lock:
-            if item["node"] in self._node_items:
-                self._node_items.append(item)
-                return item
-            else:
-                return None
+            self._node_items.setdefault(item["node"], []).append(item)
+            return item
 
     async def _update_pubsub_item_memory(self, item: NodeItem) -> Union[NodeItem, None]:
         async with self._lock:
-            if item["node"] in self._node_items:
-                match_index, match_node = next(
-                    (
-                        (i, n)
-                        for i, n in enumerate(self._node_items[item["node"]])
-                        if n["item_id"] == item["item_id"]
-                    ),
-                    None,
-                )
-                if match_node:
-                    self._node_items[item["node"]][match_index] = item
+            items = self._node_items.get(item["node"], [])
+            for i, current in enumerate(items):
+                if current["item_id"] == item["item_id"]:
+                    items[i] = item
                     return item
-
             return None
 
     async def _delete_pubsub_item_memory(
         self, node: str, itemid: str
     ) -> Union[NodeItem, None]:
         async with self._lock:
-            match_index, match_node = next(
-                (
-                    (i, n)
-                    for i, n in enumerate(self._node_items[node])
-                    if n["item_id"] == itemid
-                ),
-                None,
-            )
-            if match_node:
-                self._node_items[node].pop(match_index)
-                return match_node
-
+            items = self._node_items.get(node, [])
+            for i, current in enumerate(items):
+                if current["item_id"] == itemid:
+                    return items.pop(i)
             return None
+
+    async def _purge_pubsub_items_memory(self, node: str) -> None:
+        async with self._lock:
+            if node in self._node_items:
+                self._node_items[node] = []
 
     @staticmethod
     async def _insert_pubsub_item_database(item: NodeItem) -> Union[NodeItem, None]:
@@ -364,47 +292,34 @@ class PubSubMixin(BaseClass):
             query = (
                 insert(Model.PubsubItems)
                 .values(
-                    {
-                        "node": item["node"],
-                        "publisher": item["publisher"],
-                        "item_id": item["item_id"],
-                        "payload": item["payload"],
-                    }
+                    node=item["node"],
+                    publisher=item["publisher"],
+                    item_id=item["item_id"],
+                    payload=item["payload"],
                 )
                 .returning(Model.PubsubItems)
             )
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return NodeItem(**row._asdict())
-            else:
-                return None
+            return NodeItem(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _update_pubsub_item_database(item: NodeItem) -> Union[NodeItem, None]:
         async with await DB.connection_async() as con:
             query = (
-                insert(Model.PubsubItems)
-                .values(
-                    {
-                        "node": item["node"],
-                        "publisher": item["publisher"],
-                        "item_id": item["item_id"],
-                        "payload": item["payload"],
-                    }
+                update(Model.PubsubItems)
+                .where(
+                    and_(
+                        Model.PubsubItems.c.node == item["node"],
+                        Model.PubsubItems.c.item_id == item["item_id"],
+                    )
                 )
+                .values(publisher=item["publisher"], payload=item["payload"])
                 .returning(Model.PubsubItems)
             )
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
-
-            if row is not None:
-                return NodeItem(**row._asdict())
-            else:
-                return None
+            return NodeItem(**row._asdict()) if row is not None else None
 
     @staticmethod
     async def _delete_pubsub_item_database(item: NodeItem) -> Union[NodeItem, None]:
@@ -413,53 +328,69 @@ class PubSubMixin(BaseClass):
                 delete(Model.PubsubItems)
                 .where(
                     and_(
-                        Model.PubsubSubscribers.c.node == item["node"],
-                        Model.PubsubSubscribers.c.item_id == item["item_id"],
+                        Model.PubsubItems.c.node == item["node"],
+                        Model.PubsubItems.c.item_id == item["item_id"],
                     )
                 )
                 .returning(Model.PubsubItems)
             )
-
-            res = await con.execute(query)
+            row = (await con.execute(query)).first()
             await con.commit()
-            row = res.first()
+            return NodeItem(**row._asdict()) if row is not None else None
 
-            if row is not None:
-                return NodeItem(**row._asdict())
-            else:
-                return None
-
-    def _retrieve_operation(self, jid: JID, element: ET.Element):
-        pubsub_element = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        if pubsub_element is None:
-            pubsub_element = element.find(
-                "{http://jabber.org/protocol/pubsub}pubsub#owner"
+    @staticmethod
+    async def _purge_pubsub_items_database(node: str) -> None:
+        async with await DB.connection_async() as con:
+            await con.execute(
+                delete(Model.PubsubItems).where(Model.PubsubItems.c.node == node)
             )
-            if pubsub_element is None:
-                return None
+            await con.commit()
 
-        operations: List[str] = []
-        for child in pubsub_element:
-            _, tag = CN.break_down(child.tag)
-            operations.append(tag)
+    ###################################
+    ############ DISPATCH #############
+    ###################################
 
-        if len(operations) > 1:
-            return error_response(element, jid, ErrorType.MORE_THAT_ONE_OP)
+    def _retrieve_operation(self, jid: JID, element: ET.Element) -> Callable:
+        """
+        Returns the coroutine function that handles the PubSub operation of the IQ.
+        Malformed or unsupported requests get a function that answers with the error.
+        """
 
-        if len(operations) == 0:
-            return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
+        def answer(error: ErrorType):
+            async def respond(element: ET.Element, jid: JID):
+                return error_response(element, jid, error)
 
-        operation = operations.pop()
-        operation_key = self._operations.get(operation, None)
+            return respond
 
-        return getattr(self, operation_key or "", None)
+        pubsub_element = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        if pubsub_element is None:
+            pubsub_element = element.find(f"{{{PUBSUB_OWNER_NS}}}pubsub")
+        if pubsub_element is None:
+            return answer(ErrorType.BAD_REQUEST)
+
+        operations: List[str] = [
+            CN.break_down(child.tag)[1] for child in pubsub_element
+        ]
+        # <publish-options/> and <options/> may accompany the main operation.
+        main = [op for op in operations if op not in ("publish-options", "options")]
+
+        if len(main) > 1:
+            return answer(ErrorType.MORE_THAT_ONE_OP)
+        if not main:
+            return answer(ErrorType.NOT_ACCEPTABLE)
+
+        operation_key = self._operations.get(main[0])
+        function = getattr(self, operation_key, None) if operation_key else None
+        if function is None:
+            return answer(ErrorType.FEATURE_NOT_IMPLEMENTED)
+        return function
 
     async def discover_items(self) -> List[Node]:
         """
         Returns the available nodes at the level specified in the query
         """
         async with self._lock:
-            return self._nodes
+            return list(self._nodes)
 
     async def discover_info(self, node: str) -> Union[Node, None]:
         """

@@ -24,8 +24,22 @@ def clark_from_tuple(tuple: Tuple[str, str]):
     return f"{{{tuple[0]}}}{tuple[1]}"
 
 
+CONTENT_NAMESPACES = ("jabber:client", "jabber:server")
+
+
 def update_namespace(ns: str, element: Element):
-    _, tag = break_down(element.tag)
+    """
+    Moves a stanza between the content namespaces (jabber:client <-> jabber:server).
+
+    Only the elements in a content namespace (or without one) are changed:
+    extension payloads (e.g. jabber:x:data) keep their own namespace.
+    """
+    if element.tag.startswith("{"):
+        current, tag = break_down(element.tag)
+        if current not in CONTENT_NAMESPACES:
+            return
+    else:
+        tag = element.tag
     element.tag = f"{{{ns}}}{tag}"
 
     for child in element:

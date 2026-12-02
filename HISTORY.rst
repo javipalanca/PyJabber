@@ -1,6 +1,33 @@
 =======
 History
 =======
+0.5.0 (unreleased)
+------------------
+Development branch after 0.4.5 (0.4.6b1 was published from it):
+
+* Presence, roster and PubSub rewritten on asyncio and the async SQLAlchemy engine.
+* Message routing: messages to a bare JID go to the available resources with the
+  highest non-negative priority (RFC 6121 §8.5.2.1); bare JID lookups no longer match
+  other users with the same prefix; messages from remote servers are delivered.
+* Offline messages (``--message_persistence``) are delivered after the initial
+  presence, in order (XEP-0160); before, it depended on a race.
+* Presence: available/unavailable broadcast to subscribers, initial presence with the
+  contacts' presence, unavailable when a client disconnects, subscription approval
+  followed by the contact's presence, requests to offline users kept until they log
+  in, unsubscribe/unsubscribed forwarded to the contact.
+* Roster: removing contacts works, server-managed ``subscription``/``ask`` cannot be
+  changed by clients, roster pushes to the user's resources.
+* PubSub (XEP-0060): storage kept in sync with the database (UPDATE/DELETE without
+  WHERE, missing commits), several subscribers per node, retract, purge, owner
+  subscriptions, notifications; errors answered instead of swallowed.
+* The server stamps ``from`` on messages (a client could impersonate other users).
+* IQ errors from plugins are sent inside ``<iq type='error'/>``.
+* Data after a client's ``</stream:stream>`` is ignored; protocol violations answered
+  with ``<not-well-formed/>`` (same as the hotfix to master).
+* ``--database_purge`` now purges the database.
+* SASL, ping, stream errors, S2S workers and connection manager fixes.
+* Test suite updated to the async code (Python 3.9-3.14).
+
 0.1.10 (2025-12-28)
 -------------------
 * Changed default database path. Now, it will create a *Pyjabber.db* file in the working dir where the server is launched

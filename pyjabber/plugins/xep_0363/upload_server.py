@@ -66,17 +66,26 @@ class UploadHttpServer:
 
         if slot_id not in self._slots.keys():
             return web.Response(
-                text=f"{slot_id} not exists. Please first request an available slot via XMPP",
+                text=(
+                    f"{slot_id} not exists. "
+                    "Please first request an available slot via XMPP"
+                ),
                 status=404,
             )
         if self._slots[slot_id][SlotIndex.IS_UPLOADED_YET.value]:
             return web.Response(
-                text=f"{slot_id} is already filled with a previous upload. Please request a new slot",
+                text=(
+                    f"{slot_id} is already filled with a previous upload. "
+                    "Please request a new slot"
+                ),
                 status=400,
             )
         if file_name != self._slots[slot_id][SlotIndex.FILENAME]:
             return web.Response(
-                text=f"{slot_id} exists, but it is not bound with the file_name: f{file_name}",
+                text=(
+                    f"{slot_id} exists, but it is not bound with the "
+                    f"file_name: {file_name}"
+                ),
                 status=404,
             )
 
@@ -126,7 +135,10 @@ class UploadHttpServer:
             )
         if file_name_req != self._slots[slot_id][SlotIndex.FILENAME]:
             return web.Response(
-                text=f"{slot_id} exists, but it is not bound with the file_name: f{file_name_req}",
+                text=(
+                    f"{slot_id} exists, but it is not bound with the "
+                    f"file_name: {file_name_req}"
+                ),
                 status=404,
             )
 

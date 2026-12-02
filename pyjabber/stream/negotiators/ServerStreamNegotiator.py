@@ -53,7 +53,8 @@ class StreamServerNegotiator(StreamNegotiator):
                 ]
                 if any("EXTERNAL" == m.text for m in mechanisms_offered):
                     self._transport.write(
-                        "<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='EXTERNAL'>=</auth>".encode()
+                        b"<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' "
+                        b"mechanism='EXTERNAL'>=</auth>"
                     )
 
         elif (

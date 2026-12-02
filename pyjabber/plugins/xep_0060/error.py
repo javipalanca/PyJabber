@@ -5,22 +5,44 @@ from pyjabber import AppConfig
 from pyjabber.stanzas.IQ import IQ
 from pyjabber.stream.JID import JID
 
+STANZAS_NS = "urn:ietf:params:xml:ns:xmpp-stanzas"
+PUBSUB_ERRORS_NS = "http://jabber.org/protocol/pubsub#errors"
+
+
+def _error(type_: str, condition: str, pubsub: str = None, text: str = None) -> str:
+    xml = f"<error type='{type_}'><{condition} xmlns='{STANZAS_NS}'/>"
+    if pubsub:
+        xml += f"<{pubsub} xmlns='{PUBSUB_ERRORS_NS}'/>"
+    if text:
+        xml += f"<text xmlns='{STANZAS_NS}'>{text}</text>"
+    return xml + "</error>"
+
 
 class ErrorType(Enum):
-    INVALID_JID = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><invalid-jid xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    CONFLICT = "<error type='auth'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>"
-    MORE_THAT_ONE_OP = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>You can only send one main PubSub operation for each IQ reques.</text></error>"
-    NOT_ACCEPTABLE = "<error type='auth'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><nodeid-required xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    ITEM_NOT_FOUND = "<error type='cancel'><item-not-found xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>"
-    FORBIDDEN = "<error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>"
-    PENDING_SUBSCRIPTION = "<error type='auth'><not-authorized xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><pending-subscription xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    SUBID_REQUIRED = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><subid-required xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    NODEID_REQUIRED = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><nodeid-required xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    ITEM_REQUIRED = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><item-required xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    INVALID_SUBID = "<error type='modify'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><invalid-subid xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    NOT_SUBSCRIBED = "<error type='cancel'><unexpected-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><not-subscribed xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    NODE_FULL = "<error type='cancel'><conflict xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><node-full xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
-    INVALID_PAYLOAD = "<error type='modify'><bad-request xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/><invalid-payload xmlns='http://jabber.org/protocol/pubsub#errors'/></error>"
+    INVALID_JID = _error("modify", "bad-request", pubsub="invalid-jid")
+    CONFLICT = _error("auth", "conflict")
+    MORE_THAT_ONE_OP = _error(
+        "modify",
+        "bad-request",
+        text="You can only send one main PubSub operation for each IQ reques.",
+    )
+    NOT_ACCEPTABLE = _error("auth", "not-acceptable", pubsub="nodeid-required")
+    ITEM_NOT_FOUND = _error("cancel", "item-not-found")
+    FORBIDDEN = _error("auth", "forbidden")
+    PENDING_SUBSCRIPTION = _error(
+        "auth", "not-authorized", pubsub="pending-subscription"
+    )
+    SUBID_REQUIRED = _error("modify", "bad-request", pubsub="subid-required")
+    NODEID_REQUIRED = _error("modify", "bad-request", pubsub="nodeid-required")
+    ITEM_REQUIRED = _error("modify", "bad-request", pubsub="item-required")
+    INVALID_SUBID = _error("modify", "not-acceptable", pubsub="invalid-subid")
+    NOT_SUBSCRIBED = _error("cancel", "unexpected-request", pubsub="not-subscribed")
+    NODE_FULL = _error("cancel", "conflict", pubsub="node-full")
+    INVALID_PAYLOAD = _error("modify", "bad-request", pubsub="invalid-payload")
+    PAYLOAD_REQUIRED = _error("modify", "bad-request", pubsub="payload-required")
+    BAD_REQUEST = _error("modify", "bad-request")
+    FEATURE_NOT_IMPLEMENTED = _error("cancel", "feature-not-implemented")
+    INTERNAL_SERVER_ERROR = _error("wait", "internal-server-error")
 
 
 def error_response(element: ET.Element, jid: JID, error: ErrorType):

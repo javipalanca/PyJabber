@@ -5,15 +5,6 @@ import pytest
 
 from pyjabber.network.StreamAlivenessMonitor import StreamAlivenessMonitor
 
-pytestmark = pytest.mark.asyncio
-
-
-@pytest.fixture(scope="module")
-def event_loop():
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
 
 class MonitorContext:
     def __init__(self, mon, callback):
@@ -35,7 +26,9 @@ class MonitorContext:
 
 
 @pytest.fixture
-def monitor(event_loop):
+async def monitor():
+    # created inside the running loop, as in XMLProtocol.connection_made (with
+    # Python 3.9 an asyncio.Event is bound to the loop current at creation time)
     callback = Mock()
     mon = StreamAlivenessMonitor(timeout=0.1, callback=callback)
     return MonitorContext(mon, callback)

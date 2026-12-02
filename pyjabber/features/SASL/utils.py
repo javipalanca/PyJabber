@@ -34,7 +34,9 @@ def iq_register_result(iq_id: str) -> bytes:
 
 
 def not_authorized_response() -> bytes:
-    return b"<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><not-authorized/></failure></stream>"
+    return (
+        b"<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><not-authorized/></failure>"
+    )
 
 
 def success_response() -> bytes:

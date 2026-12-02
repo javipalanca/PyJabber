@@ -1,22 +1,24 @@
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
 
-from pyjabber.network.parsers.XMLParser import XMLParser
-from pyjabber.stream.negotiators.StreamNegotiator import Signal
+from pyjabber.network.parsers.XMLParser import NotWellFormedStream, XMLParser
 from pyjabber.utils import ClarkNotation as CN
+
+STREAM = "{http://etherx.jabber.org/streams}stream"
 
 
 @pytest.fixture
 def setup():
-    with patch("pyjabber.network.parsers.XMLParser.QueueBridge") as mock_queue:
-        with patch("pyjabber.network.parsers.XMLParser.asyncio") as mock_asyncio:
-            transport = MagicMock()
-            starttls = MagicMock()
-            # mock_config.host = "localhost"
-
-            return XMLParser(transport, starttls), mock_queue, mock_asyncio
+    with (
+        patch("pyjabber.network.parsers.XMLParser.QueueBridge") as mock_queue,
+        patch("pyjabber.network.parsers.XMLParser.asyncio") as mock_asyncio,
+        patch("pyjabber.network.parsers.XMLParser.ConnectionManager"),
+    ):
+        transport = MagicMock()
+        starttls = MagicMock()
+        yield XMLParser(transport, starttls), mock_queue, mock_asyncio
 
 
 def test_initialization(setup):
@@ -60,34 +62,43 @@ def test_start_element_ns_normal_element(setup):
     }
 
 
-def test_start_element_ns_invalid(setup):
-    handler = setup
+def test_start_element_ns_outside_a_stream(setup):
+    handler, _, _ = setup
 
-    with pytest.raises(Exception):
+    with pytest.raises(NotWellFormedStream):
         handler.startElementNS(("invalid", "element"), "element", {})
 
 
-def test_end_element_ns_stream(setup):
+def test_end_element_ns_top_level_element_goes_to_the_negotiator(setup):
     handler, _, _ = setup
-    handler._connection_manager = MagicMock()
-    handler._stack.append(ET.Element("{http://etherx.jabber.org/streams}stream"))
-    handler._stack.append(ET.Element("{element:ns}element"))
+    handler._stack.append(ET.Element(STREAM))
+    handler._stack.append(ET.Element("{element:ns}stream"))
 
-    handler.endElementNS(("element:ns", "element"), "stream")
+    # an element called "stream" in another namespace does not close the stream
+    handler.endElementNS(("element:ns", "stream"), "stream")
 
-    assert len(handler._stack) == 0
+    assert [e.tag for e in handler._stack] == [STREAM]
     handler._stream_negotiator.put.assert_called_once()
+    handler._connection_manager.close.assert_not_called()
 
 
 def test_end_element_ns_stream_close(setup):
-    handler, _, _ = setup
-    handler._connection_manager = MagicMock()
-    handler._stack.append(ET.Element("{http://etherx.jabber.org/streams}stream"))
+    handler, _, mock_asyncio = setup
+    handler._stack.append(ET.Element(STREAM))
 
     handler.endElementNS(("http://etherx.jabber.org/streams", "stream"), "stream")
 
     assert len(handler._stack) == 0
-    handler._connection_manager.close.assert_called_once()
+    handler._connection_manager.close.assert_called_once_with(handler._peer)
+    mock_asyncio.create_task.assert_called_with(
+        handler._connection_manager.close.return_value
+    )
+
+    # nothing after the closing tag is processed
+    handler.startElementNS(("jabber:client", "message"), "message", {})
+    handler.characters("text")
+    handler.endElementNS(("jabber:client", "message"), "message")
+    assert handler._stack == []
 
 
 def test_end_element_ns_normal_element(setup):
@@ -104,81 +115,36 @@ def test_end_element_ns_normal_element(setup):
     assert len(handler._stack) == 1
     assert len(handler._stack[0]) == 1
     assert handler._stack[0][0].tag == CN.clark_from_tuple(("namespace", "child"))
-
-def test_end_element_ns_normal_element_to_negotiator(setup):
-    handler, _, _ = setup
-
-    opentag = ET.Element(CN.clark_from_tuple(("namespace", "element")))
-    endtag = ET.Element(CN.clark_from_tuple(("namespace", "element")))
-
-    handler._stack.append(opentag)
-    handler._stack.append(endtag)
-
-    handler.endElementNS(("namespace", "element"), "element")
-
-    assert len(handler._stack) == 1
-    assert len(handler._stack[0]) == 1
-    assert handler._stack[0][0].tag == CN.clark_from_tuple(("namespace", "child"))
+    handler._stream_negotiator.put.assert_not_called()
 
 
 def test_end_element_ns_invalid_stack(setup):
     handler, _, _ = setup
 
-    with pytest.raises(Exception):
+    with pytest.raises(NotWellFormedStream):
         handler.endElementNS(("namespace", "element"), "element")
 
 
 def test_end_element_ns_mismatched_tag(setup):
-    handler = setup
+    handler, _, _ = setup
+    handler._stack.append(ET.Element(STREAM))
     handler._stack.append(ET.Element("different"))
 
-    with pytest.raises(Exception):
+    with pytest.raises(NotWellFormedStream):
         handler.endElementNS(("namespace", "element"), "element")
 
 
-@patch("pyjabber.stream.StanzaHandler.StanzaHandler")
-@patch("pyjabber.stream.StreamHandler.StreamHandler")
-@patch("pyjabber.stream.StanzaHandler.PluginManager")
-@patch("pyjabber.stream.StanzaHandler.Presence")
-def test_end_element_ns_stream_handling(
-    mock_plugin_manager,
-    mock_presence,
-    mock_handle_open_stream,
-    mock_stream_handler,
-    setup,
-):
-    handler = setup
-    handler._stack.append(ET.Element("{http://etherx.jabber.org/streams}stream"))
-
-    mock_plugin_manager.return_value = MagicMock()
-    mock_presence.return_value = MagicMock()
-
-    elem = ET.Element(CN.clark_from_tuple(("namespace", "dummy")))
-    handler._stack.append(elem)
-
-    mock_handle_open_stream.return_value = Signal.DONE
-    mock_stream_handler.handle_open_stream.return_value = Signal.DONE
-    handler._streamHandler = mock_stream_handler
-
-    with patch(
-        "pyjabber.network.parsers.XMLParser.StanzaHandler"
-    ) as mock_stanza_handler:
-        handler.endElementNS(("namespace", "dummy"), "dummy")
-
-    assert handler._state == XMLParser.StreamState.READY
-
-
 def test_characters(setup):
-    handler = setup
+    handler, _, _ = setup
     parent = ET.Element("parent")
     child = ET.SubElement(parent, "child")
     handler._stack.append(parent)
 
-    # Verificación cuando el elemento tiene hijos
+    # the element has children: the text is the tail of the last one
     handler.characters("content")
     assert child.tail == "content"
 
-    # Verificación cuando el elemento no tiene hijos
+    # no children: the text of the element
     handler._stack[-1] = ET.Element("parent_no_children")
     handler.characters("more content")
     assert handler._stack[-1].text == "more content"
@@ -186,5 +152,8 @@ def test_characters(setup):
     assert handler._stack[-1].text == "more content additional content"
 
 
-if __name__ == "__main__":
-    pytest.main()
+def test_characters_outside_a_stream(setup):
+    handler, _, _ = setup
+    handler.characters(" \n")  # whitespace keepalive: ignored
+    with pytest.raises(NotWellFormedStream):
+        handler.characters("text")

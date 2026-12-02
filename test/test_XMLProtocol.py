@@ -1,22 +1,27 @@
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from xml import sax
 
 import pytest
 
 from pyjabber.network.protocols.XMLProtocol import XMLProtocol
-from pyjabber.network.utils.Enums import ServerConnectionType as SCT
+from pyjabber.stream.JID import JID
 
 
 @pytest.fixture
 def setup():
     with patch("pyjabber.network.protocols.XMLProtocol.XMLParser") as mock_parser:
-        with patch("pyjabber.network.protocols.XMLProtocol.ConnectionManager") as mock_connection:
+        with patch(
+            "pyjabber.network.protocols.XMLProtocol.ConnectionManager",
+            return_value=AsyncMock(),
+        ) as mock_connection:
             with patch(
                 "pyjabber.network.protocols.XMLProtocol.StreamAlivenessMonitor"
             ) as mock_monitor:
                 with patch("pyjabber.network.protocols.XMLProtocol.Presence"):
-                    with patch("pyjabber.network.protocols.XMLProtocol.AppConfig") as mock_config:
+                    with patch(
+                        "pyjabber.network.protocols.XMLProtocol.AppConfig"
+                    ) as mock_config:
                         protocol = XMLProtocol(
                             namespace="jabber:client",
                             connection_timeout=30,
@@ -27,7 +32,7 @@ def setup():
 
 @patch("pyjabber.network.protocols.XMLProtocol.sax.make_parser")
 @patch("pyjabber.network.protocols.XMLProtocol.TransportProxy")
-def test_connection_made(TransportProxy, make_parser, setup):
+async def test_connection_made(TransportProxy, make_parser, setup):
     mock_transport = MagicMock()
     protocol, parser, connection, _ = setup
     protocol.connection_made(mock_transport)
@@ -42,15 +47,19 @@ def test_connection_made(TransportProxy, make_parser, setup):
     )
 
 
-def test_connection_lost(monkeypatch, setup):
+async def test_connection_lost(monkeypatch, setup):
     protocol, _, _, monitor = setup
     protocol._xml_parser = MagicMock()
+    protocol._peer = ("127.0.0.1", 5000)
+    protocol._connection_manager.get_jid.return_value = JID("user@localhost/res")
 
     protocol.connection_lost(None)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
     monitor.cancel.assert_called()
     assert protocol._transport is None
     assert protocol._xml_parser is None
-    protocol._connection_manager.get_jid.assert_called_once()
+    protocol._connection_manager.get_jid.assert_awaited_once_with(protocol._peer)
     protocol._presence_manager.put_nowait.assert_called_once()
 
 

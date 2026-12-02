@@ -5,7 +5,7 @@ import sqlalchemy
 from alembic import command
 from alembic.config import Config
 from loguru import logger
-from sqlalchemy import StaticPool, event
+from sqlalchemy import MetaData, StaticPool, event
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from pyjabber import AppConfig
@@ -19,7 +19,8 @@ class DB:
     def connection() -> sqlalchemy.Connection:  # pragma: no cover
         """
         Returns an already crafted connection with the db.
-        It takes the parameters from the protocols class instance (i.e., DB path | DB in memory)
+        It takes the parameters from the server configuration
+        (i.e., DB path | DB in memory)
         """
         return DB._engine.connect()
 
@@ -27,7 +28,8 @@ class DB:
     async def connection_async() -> AsyncConnection:  # pragma: no cover
         """
         Returns an already crafted connection with the db.
-        It takes the parameters from the protocols class instance (i.e., DB path | DB in memory)
+        It takes the parameters from the server configuration
+        (i.e., DB path | DB in memory)
         """
         return DB._engine.connect()
 
@@ -49,7 +51,8 @@ class DB:
     async def setup_database() -> AsyncEngine:
         """
         Initialize the db that will be used in the protocols session.
-        It can be adjusted by the parameters passed in the Server constructor, as it will be
+        It can be adjusted by the parameters passed in the Server constructor,
+        as it will be
         read via the metadata class
         :return: SQLAlchemy Engine
         """
@@ -86,7 +89,11 @@ class DB:
                 url=f"sqlite+aiosqlite:///{AppConfig.app_config.database_path}",
                 echo=AppConfig.app_config.database_debug,
             )
-            return DB._engine
+            if not AppConfig.app_config.database_purge:
+                return DB._engine
+
+            logger.warning("Purging the database: all the stored data is deleted")
+            await DB._purge(DB._engine)
 
         else:
             logger.info("No db found. Initializing one...")
@@ -105,6 +112,18 @@ class DB:
 
         await DB._init_metadata(DB._engine)
         return DB._engine
+
+    @staticmethod
+    async def _purge(engine: AsyncEngine):
+        """Drops every table of the database (``--database_purge``)."""
+
+        def sync_drop_all(connection):
+            metadata = MetaData()
+            metadata.reflect(bind=connection)
+            metadata.drop_all(bind=connection)
+
+        async with engine.begin() as conn:
+            await conn.run_sync(sync_drop_all)
 
     @staticmethod
     async def _init_metadata(engine: AsyncEngine):

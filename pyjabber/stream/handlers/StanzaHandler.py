@@ -8,7 +8,6 @@ from pyjabber import AppConfig
 from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.network.ConnectionManager import ConnectionManager
 from pyjabber.plugins.PluginManager import PluginManager
-from pyjabber.queues.NewConnection import NewConnectionWrapper
 from pyjabber.queues.PendingMessage import PendingMessageWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.stream.JID import JID
@@ -38,15 +37,14 @@ class StanzaHandler:
         self._jid = await self._connections.get_jid(self._peername)
         if self._jid:
             self._pluginManager = PluginManager(self._jid)
-            get_queue(QueueName.CONNECTIONS).put_nowait(NewConnectionWrapper(self._jid))
 
     async def feed(self, element: ET.Element):
         try:
             await self._functions[element.tag](element)
         except (KeyError, InternalServerError) as e:
-            logger.error(
+            logger.exception(
                 f"Internal protocols error {self._peername}. "
-                f"Closing connection for protocols stability. Reason: ${e}"
+                f"Closing connection for protocols stability. Reason: {e!r}"
             )
             raise InternalServerError
 
@@ -58,7 +56,25 @@ class StanzaHandler:
         """
         res = await self._pluginManager.feed(element)
         if res:
+            if res.lstrip().startswith(b"<error"):
+                res = self._iq_error(element, res)
             self._transport.write(res)
+
+    def _iq_error(self, request: ET.Element, error: bytes) -> bytes:
+        """
+        Plugins answer some errors with a bare <error/>: it must be sent inside an
+        <iq type='error'/> that answers the request (RFC 6120 §8.3).
+        """
+        attrib = {"type": "error"}
+        if "id" in request.attrib:
+            attrib["id"] = request.attrib["id"]
+        if "to" in request.attrib:
+            attrib["from"] = request.attrib["to"]
+        if self._jid:
+            attrib["to"] = str(self._jid)
+        iq = ET.Element("iq", attrib=attrib)
+        iq.append(ET.fromstring(error))
+        return ET.tostring(iq)
 
     async def handle_msg(self, element: ET.Element):
         """
@@ -70,42 +86,15 @@ class StanzaHandler:
 
         :param element: the message in the ElementTree format
         """
-        jid = JID(element.attrib.get("to"))
+        # No 'to': addressed to the sender's own account (RFC 6120 §10.3)
+        jid = JID(element.attrib.get("to") or self._jid.bare())
 
-        # Local bound
-        if "from" not in element.attrib:
-            element.attrib["from"] = str(self._jid)
+        # RFC 6120 §8.1.2.1: the server stamps the full JID of the sender (a client
+        # could otherwise send messages on behalf of other users).
+        element.attrib["from"] = str(self._jid)
 
         if jid.domain in self._domains:
-            if not jid.resource:
-                priority = self._presenceManager._most_priority(jid)
-                if not priority:
-                    if self._message_persistence:
-                        await self._message_queue.put(
-                            PendingMessageWrapper(
-                                jid=JID(jid.bare()), payload=ET.tostring(element)
-                            )
-                        )
-                else:
-                    all_resources_online = []
-                    for user in priority:
-                        buffer_online = await self._connections.get_transport_online(
-                            JID(user=jid.user, domain=jid.domain, resource=user[0])
-                        )
-                        all_resources_online += buffer_online
-
-                    for buffer in all_resources_online:
-                        buffer[1].write(ET.tostring(element))
-
-            else:
-                resource_online = await self._connections.get_transport_online(jid)
-                if not resource_online and self._message_persistence:
-                    await self._message_queue.put(
-                        PendingMessageWrapper(jid, ET.tostring(element))
-                    )
-                else:
-                    for buffer in resource_online:
-                        buffer[1].write(ET.tostring(element))
+            await self.deliver_local_message(jid, element)
 
         # Remote protocols
         else:
@@ -122,6 +111,33 @@ class StanzaHandler:
                         jid, ET.tostring(element), external_host=jid.domain
                     )
                 )
+
+    async def deliver_local_message(self, jid: JID, element: ET.Element):
+        """
+        Deliver a message to a local user, or keep it for later (message persistence)
+        if none of the target resources is online.
+
+        A full JID targets that resource; a bare JID targets the available resources
+        with the highest priority (RFC 6121 §8.5.2.1).
+        """
+        if jid.resource:
+            clients = await self._connections.get_transport_online(jid)
+        else:
+            clients = []
+            for resource in self._presenceManager._message_resources(jid):
+                clients += await self._connections.get_transport_online(
+                    JID(user=jid.user, domain=jid.domain, resource=resource)
+                )
+
+        if clients:
+            payload = ET.tostring(element)
+            for client in clients:
+                client.transport.write(payload)
+        elif self._message_persistence:
+            target = jid if jid.resource else JID(jid.bare())
+            await self._message_queue.put(
+                PendingMessageWrapper(jid=target, payload=ET.tostring(element))
+            )
 
     async def handle_pre(self, element: ET.Element):
         """

@@ -1,140 +1,183 @@
+"""Queue workers: messages kept for offline users and S2S connections."""
+
 import asyncio
-import os.path
+import socket
+import xml.etree.ElementTree as ET
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyjabber.network.protocols.XMLProtocol import TransportProxy
-from pyjabber.queues.workers.MessageQueueWorker import queue_worker, tls_worker
+from pyjabber.network.ConnectionManager import Client
+from pyjabber.queues.FailedRemoteConnection import FailedRemoteConnectionWrapper
+from pyjabber.queues.NewConnection import NewConnectionWrapper
+from pyjabber.queues.PendingMessage import PendingMessageWrapper
+from pyjabber.queues.workers import MessageQueueWorker, ServerConnectionWorker
 from pyjabber.stream.JID import JID
 
+USER = JID("user@localhost/r1")
+STANZAS = "urn:ietf:params:xml:ns:xmpp-stanzas"
 
-@pytest.mark.asyncio
-async def test_tls_worker_client():
-    with (
-        patch("pyjabber.queues.metadata") as mock_metadata,
-        patch("pyjabber.queues.asyncio.get_running_loop") as mock_get_loop,
-        patch("pyjabber.queues.ssl") as mock_ssl,
-    ):
-        mock_queue = MagicMock()
-        mock_transport = MagicMock()
-        mock_protocol = MagicMock()
-        mock_parser = MagicMock()
 
-        mock_loop = MagicMock()
-        mock_tls_return = MagicMock()
-        mock_loop.start_tls.return_value = mock_tls_return
-        mock_get_loop.return_value = mock_loop
+class FakeConnections:
+    def __init__(self):
+        self.clients = []
+        self.servers = {}
 
-        mock_transport.get_extra_info.return_value = ("127.0.0.1", "1234")
-
-        mock_queue.get = AsyncMock()
-        mock_queue.get.side_effect = [
-            (mock_transport, mock_protocol, mock_parser),
-            asyncio.CancelledError(),
+    async def get_transport_online(self, jid):
+        return [
+            c
+            for c in self.clients
+            if c.online
+            and c.jid.bare() == jid.bare()
+            and (not jid.resource or c.jid == jid)
         ]
 
-        mock_metadata.TLS_QUEUE = mock_queue
-        mock_AppConfig.app_config.cert_path = os.path.dirname(os.path.abspath(__file__))
-        mock_AppConfig.app_config.host = "localhost"
+    async def get_transport(self, jid):
+        return [c for c in self.clients if c.jid.bare() == jid.bare()]
 
-        mock_new_transport = MagicMock()
-        mock_loop.start_tls = AsyncMock(return_value=mock_new_transport)
-
-        mock_ssl.create_default_context.return_value = MagicMock()
-
-        try:
-            await asyncio.wait_for(tls_worker(), 3)
-        except asyncio.TimeoutError:
-            pytest.fail()
-
-        mock_loop.start_tls.assert_called_once()
-        kwargs = mock_loop.start_tls.call_args.kwargs
-        assert kwargs["transport"] == mock_transport.originalTransport
-        assert kwargs["protocol"] == mock_protocol
-        assert kwargs["sslcontext"].maximum_version == mock_ssl.TLSVersion.TLSv1_2
-        assert kwargs["sslcontext"].load_cert_chain.called
-
-        assert type(mock_protocol.transport) == TransportProxy
-        assert type(mock_parser.transport) == TransportProxy
+    async def get_server_transport_host(self, host):
+        return self.servers.get(host)
 
 
-@pytest.mark.asyncio
-async def test_tls_worker_connection_error_client():
-    with (
-        patch("pyjabber.queues.ConnectionManager") as mock_con,
-        patch("pyjabber.queues.metadata") as mock_metadata,
-        patch("pyjabber.queues.asyncio.get_running_loop") as mock_get_loop,
-        patch("pyjabber.queues.ssl") as mock_ssl,
-        patch("pyjabber.queues.logger") as mock_logger,
-    ):
-        mock_queue = MagicMock()
-        mock_transport = MagicMock()
-        mock_protocol = MagicMock()
-        mock_parser = MagicMock()
-
-        mock_loop = MagicMock()
-        mock_tls_return = MagicMock()
-        mock_loop.start_tls.return_value = mock_tls_return
-        mock_get_loop.return_value = mock_loop
-
-        mock_peer = ("127.0.0.1", "1234")
-        mock_transport.get_extra_info.return_value = mock_peer
-        mock_transport.is_closing.return_value = False
-
-        mock_queue.get = AsyncMock()
-        mock_queue.get.side_effect = [
-            (mock_transport, mock_protocol, mock_parser),
-            asyncio.CancelledError(),
-        ]
-
-        mock_metadata.TLS_QUEUE = mock_queue
-        mock_AppConfig.app_config.cert_path = ""
-        mock_AppConfig.app_config.host = "localhost"
-
-        mock_loop.start_tls = AsyncMock()
-        mock_loop.start_tls.side_effect = ConnectionResetError()
-
-        mock_ssl.create_default_context.return_value = MagicMock()
-
-        try:
-            await asyncio.wait_for(tls_worker(), 3)
-        except asyncio.TimeoutError:
-            pytest.fail()
-
-        mock_loop.start_tls.assert_called_once()
-        kwargs = mock_loop.start_tls.call_args.kwargs
-        assert kwargs["transport"] == mock_transport.originalTransport
-        assert kwargs["protocol"] == mock_protocol
-        assert kwargs["sslcontext"].maximum_version == mock_ssl.TLSVersion.TLSv1_2
-        assert kwargs["sslcontext"].load_cert_chain.called
-
-        mock_logger.error.assert_called_once_with(
-            f"ERROR DURING TLS UPGRADE WITH <{mock_peer}>"
+@pytest.fixture
+async def worker(monkeypatch):
+    queues = {name: asyncio.Queue() for name in ("con", "msg", "s2s")}
+    names = dict(
+        zip(
+            (
+                MessageQueueWorker.QueueName.CONNECTIONS,
+                MessageQueueWorker.QueueName.MESSAGES,
+                MessageQueueWorker.QueueName.SERVERS,
+            ),
+            queues.values(),
         )
-        mock_con.return_value.close.assert_called_once_with(mock_peer)
+    )
+    connections = FakeConnections()
+    monkeypatch.setattr(MessageQueueWorker, "get_queue", names.get)
+    monkeypatch.setattr(MessageQueueWorker, "ConnectionManager", lambda: connections)
+    task = asyncio.create_task(MessageQueueWorker.queue_worker())
+
+    async def put(queue, item):
+        await queues[queue].put(item)
+        for _ in range(5):  # let the worker process it
+            await asyncio.sleep(0)
+
+    yield put, connections, queues
+    task.cancel()
+    await task
 
 
-@pytest.mark.skip
-@pytest.mark.asyncio
-async def test_tls_worker_connection_queue_client():
-    with (
-        patch("pyjabber.queues.ConnectionManager") as mock_con,
-        patch("pyjabber.queues.metadata") as mock_metadata,
-        patch("pyjabber.queues.asyncio.get_running_loop") as mock_get_loop,
-        patch("pyjabber.queues.ssl") as mock_ssl,
-        patch("pyjabber.queues.logger") as mock_logger,
-        patch("pyjabber.queues.dict", return_value={"test@localhost": [b"message"]}),
-    ):
-        jid = JID("test@localhost")
+def writes(client):
+    return [call.args[0] for call in client.transport.write.call_args_list]
 
-        mock_con_queue = MagicMock()
-        mock_con_queue.get = AsyncMock()
-        mock_con_queue.get.side_effect = [("CONNECTION", jid)]
 
-        mock_metadata.connection_queue.get.return_value = mock_con_queue
-        mock_metadata.message_queue.get.return_value = AsyncMock()
+async def test_messages_kept_for_an_offline_user_are_delivered_in_order(worker):
+    put, connections, _ = worker
+    for i in range(3):
+        await put("msg", PendingMessageWrapper(JID("user@localhost"), b"m%d" % i))
+    await put("msg", PendingMessageWrapper(USER, b"to-r1"))
 
-        mock_metadata.connection_queue.get.side_effect = [("CONNECTION", jid)]
+    client = Client(USER, MagicMock(), True)
+    connections.clients.append(client)
+    await put("con", NewConnectionWrapper(USER))
+    assert writes(client) == [b"to-r1", b"m0", b"m1", b"m2"]
 
-        await queue_worker()
+    # delivered once
+    await put("con", NewConnectionWrapper(USER))
+    assert len(writes(client)) == 4
+
+
+async def test_messages_are_kept_until_the_resource_is_online(worker):
+    put, connections, _ = worker
+    await put("msg", PendingMessageWrapper(JID("user@localhost"), b"m0"))
+
+    # bound but no initial presence yet: they used to be dropped here
+    client = Client(USER, MagicMock(), False)
+    connections.clients.append(client)
+    await put("con", NewConnectionWrapper(USER))
+    assert writes(client) == []
+
+    connections.clients[0] = client = client._replace(online=True)
+    await put("con", NewConnectionWrapper(USER))
+    assert writes(client) == [b"m0"]
+
+
+async def test_messages_for_a_remote_server_wait_for_the_connection(worker):
+    put, connections, queues = worker
+    remote = JID("friend@remote.org")
+    await put("msg", PendingMessageWrapper(remote, b"m0", external_host="remote.org"))
+    await put("msg", PendingMessageWrapper(remote, b"m1", external_host="remote.org"))
+    assert queues["s2s"].get_nowait() == "remote.org"  # one connection request
+    assert queues["s2s"].empty()
+
+    transport = MagicMock()
+    connections.servers["remote.org"] = transport
+    await put("con", NewConnectionWrapper("remote.org", client=False))
+    assert [c.args[0] for c in transport.write.call_args_list] == [b"m0", b"m1"]
+
+
+async def test_failed_remote_connection_bounces_the_messages(worker):
+    put, connections, _ = worker
+    sender = Client(USER, MagicMock(), True)
+    connections.clients.append(sender)
+    remote = JID("friend@remote.org")
+    # as queued by StanzaHandler: already in the jabber:server namespace
+    stanza = (
+        b"<message xmlns='jabber:server' id='m1' from='user@localhost/r1' "
+        b"to='friend@remote.org'><body>hi</body>"
+        b"<x xmlns='jabber:x:data'/></message>"
+    )
+    await put("msg", PendingMessageWrapper(remote, stanza, external_host="remote.org"))
+    await put(
+        "con", FailedRemoteConnectionWrapper("remote.org", "remote-server-not-found")
+    )
+    await put(
+        "con", FailedRemoteConnectionWrapper("unknown.org", "service-unavailable")
+    )
+
+    (bounce,) = [ET.fromstring(w) for w in writes(sender)]
+    assert bounce.tag == "{jabber:client}message"
+    assert bounce.attrib == {
+        "id": "m1",
+        "from": "friend@remote.org",
+        "to": "user@localhost/r1",
+        "type": "error",
+    }
+    assert bounce.find("{jabber:x:data}x") is not None
+    error = bounce.find("{jabber:client}error")
+    assert error.attrib["type"] == "cancel"
+    assert error.find(f"{{{STANZAS}}}remote-server-not-found") is not None
+
+
+async def test_server_connection_worker_survives_a_failed_connection(monkeypatch):
+    servers, connections = asyncio.Queue(), asyncio.Queue()
+    monkeypatch.setattr(
+        ServerConnectionWorker,
+        "get_queue",
+        {
+            ServerConnectionWorker.QueueName.SERVERS: servers,
+            ServerConnectionWorker.QueueName.CONNECTIONS: connections,
+        }.get,
+    )
+    manager = MagicMock()
+    manager.get_server_transport_host = AsyncMock(return_value=None)
+    monkeypatch.setattr(ServerConnectionWorker, "ConnectionManager", lambda: manager)
+    monkeypatch.setattr(ServerConnectionWorker.AppConfig, "app_config", MagicMock())
+    loop = asyncio.get_running_loop()
+    create = AsyncMock(side_effect=[socket.gaierror(), ConnectionRefusedError(), None])
+
+    with patch.object(loop, "create_connection", create):
+        task = asyncio.create_task(ServerConnectionWorker.server_connection_worker())
+        for host in ("a.org", "b.org", "c.org"):
+            await servers.put(host)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        task.cancel()
+        await task
+
+    assert create.await_count == 3
+    failures = [connections.get_nowait() for _ in range(connections.qsize())]
+    assert [(f.value, f.reason) for f in failures] == [
+        ("a.org", "remote-server-not-found"),
+        ("b.org", "service-unavailable"),
+    ]

@@ -75,11 +75,10 @@ class SASL:
             raise BadRequestException()
 
         if element.attrib.get("type") == IQ.TYPE.SET.value:
-            new_jid = query.find("{jabber:iq:register}username")
-            if new_jid is None:
+            new_jid = query.findtext("{jabber:iq:register}username")
+            pwd = query.findtext("{jabber:iq:register}password")
+            if not new_jid or not pwd:
                 raise BadRequestException()
-
-            new_jid = new_jid.text
 
             async with await DB.connection_async() as con:
                 query_db = select(Model.Credentials).where(
@@ -91,7 +90,6 @@ class SASL:
             if credentials:
                 self._transport.write(SE.conflict_error(element.attrib.get("id")))
             else:
-                pwd = query.find("{jabber:iq:register}password").text
                 await self._store_hash_task(pwd, new_jid)
                 self._transport.write(iq_register_result(element.attrib["id"]))
 
@@ -124,7 +122,8 @@ class SASL:
 
             if not validate_cert(self._from_claim, cert):
                 logger.error(
-                    f"Host claim cannot be verified with presented cert. Verify host used on stream or cert: {self._peer}"
+                    "Host claim cannot be verified with presented cert. "
+                    f"Verify host used on stream or cert: {self._peer}"
                 )
                 self._transport.write(not_authorized_response())
                 return
@@ -148,6 +147,7 @@ class SASL:
             if not hashed_pwd:
                 self._transport.write(SE.not_authorized_sasl())
                 await self._connection_manager.close(self._peer)
+                return
 
             authorized = await self._verify_password_async(
                 stored_password=hashed_pwd[0], provided_password=pwd
