@@ -10,9 +10,10 @@ from pyjabber import AppConfig
 from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.features.presence.Wrappers import PIMType, PresenceInternalMessage
 from pyjabber.network.ConnectionManager import ConnectionManager
-from pyjabber.network.parsers.XMLParser import XMLParser
+from pyjabber.network.parsers.XMLParser import NotWellFormedStream, XMLParser
 from pyjabber.network.StreamAlivenessMonitor import StreamAlivenessMonitor
 from pyjabber.network.utils.TransportProxy import TransportProxy
+from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.handlers.ServerStanzaHandler import ServerStanzaHandler
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError
 from pyjabber.stream.negotiators.ServerIncomingStreamNegotiator import (
@@ -184,6 +185,11 @@ class XMLProtocol(asyncio.Protocol):
             self._xml_parser.feed(data)
         except SAXParseException:
             logger.warning(f"<{self._peer}> sent unparsable data")
+            self._transport.close()
+        except NotWellFormedStream as e:
+            # Used to escape to the event loop ("Fatal error on SSL protocol").
+            logger.warning(f"<{self._peer}> sent data that is not a valid stream: {e}")
+            self._transport.write(SE.not_well_formed())
             self._transport.close()
         except InternalServerError:
             self._transport.close()
