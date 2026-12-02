@@ -12,6 +12,7 @@ from pyjabber import AppConfig
 from pyjabber.network import CertGenerator as CG
 from pyjabber.server import Server
 from pyjabber.server_parameters import Parameters
+from test.network.test_CertGenerator import BOTH, issue
 
 HOST = "a.test"
 
@@ -108,3 +109,83 @@ def test_replaces_the_published_ca_and_its_host_cert(tmp_path, monkeypatch):
 def test_missing_cert_path(tmp_path):
     with pytest.raises(SystemExit):
         make_server(tmp_path / "missing")
+
+
+def test_default_cert_path_is_the_data_dir(pyjabber_home):
+    Server(Parameters(host=HOST))
+
+    cert_path = pyjabber_home / "certs"
+    assert AppConfig.app_config.cert_path == str(cert_path)
+    assert (cert_path / CG.CA_CERT).is_file()
+    assert CG.check_hostname_cert_exists(HOST, str(cert_path))
+
+
+def test_own_certificate(tmp_path, pyjabber_home):
+    cert_file, key_file = issue(tmp_path, [HOST], eku=BOTH)
+
+    with patch("pyjabber.server.logger") as log:
+        Server(Parameters(host=HOST, cert_file=cert_file, key_file=key_file))
+
+    log.warning.assert_not_called()
+    # Nothing generated
+    assert not (pyjabber_home / "certs").exists()
+    with open(cert_file, "rb") as f:
+        own = x509.load_pem_x509_certificates(f.read())[0]
+    # The server contexts (C2S, incoming S2S) present it; the outgoing S2S one is
+    # built by the same code as the incoming one.
+    for context in (
+        AppConfig.app_config.ssl_context,
+        AppConfig.app_config.ssl_context_s2s_incoming,
+    ):
+        assert presented_cert(context) == own
+
+
+def test_own_certificate_problems_are_logged(tmp_path):
+    cert_file, key_file = issue(tmp_path, ["other.org"])
+
+    with patch("pyjabber.server.logger") as log:
+        Server(Parameters(host=HOST, cert_file=cert_file, key_file=key_file))
+
+    warnings = " ".join(str(c.args[0]) for c in log.warning.call_args_list)
+    assert f"not valid for {HOST}" in warnings
+    assert "clientAuth" in warnings
+
+
+@pytest.mark.parametrize("given", ["cert_file", "key_file"])
+def test_own_certificate_needs_cert_and_key(tmp_path, given):
+    cert_file, key_file = issue(tmp_path, [HOST], eku=BOTH)
+    files = {"cert_file": cert_file, "key_file": key_file}
+    with pytest.raises(SystemExit):
+        Server(Parameters(host=HOST, **{given: files[given]}))
+
+
+def test_own_certificate_with_another_key(tmp_path):
+    cert_file, _ = issue(tmp_path, [HOST], eku=BOTH)
+    _, other_key = issue(tmp_path, [HOST], eku=BOTH)
+    with pytest.raises(SystemExit):
+        Server(Parameters(host=HOST, cert_file=cert_file, key_file=other_key))
+
+
+def presented_cert(server_context: ssl.SSLContext) -> x509.Certificate:
+    """The certificate a TLS handshake against ``server_context`` presents."""
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname = False
+    client.verify_mode = ssl.CERT_NONE
+    c_in, c_out, s_in, s_out = (ssl.MemoryBIO() for _ in range(4))
+    client_side = client.wrap_bio(c_in, c_out)
+    server_side = server_context.wrap_bio(s_in, s_out, server_side=True)
+    for _ in range(10):
+        done = True
+        for side, out, peer_in in (
+            (client_side, c_out, s_in),
+            (server_side, s_out, c_in),
+        ):
+            try:
+                side.do_handshake()
+            except ssl.SSLWantReadError:
+                done = False
+            peer_in.write(out.read())
+        if done:
+            der = client_side.getpeercert(binary_form=True)
+            return x509.load_der_x509_certificate(der)
+    raise AssertionError("no handshake")

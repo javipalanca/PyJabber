@@ -16,7 +16,13 @@ class Parameters:
     database_purge: bool = False
     database_in_memory: bool = False
     database_debug: bool = False
+    # Directory of the local CA and the generated host certificates. By default,
+    # the data directory of the user (see pyjabber.utils.paths).
     cert_path: str = None
+    # Certificate (PEM, with its chain) and private key of the host, e.g. from a
+    # public CA. When given, no certificate is generated.
+    cert_file: Optional[str] = None
+    key_file: Optional[str] = None
     message_persistence: bool = True
     verbose: bool = False
     # Addresses the client and server listeners are bound to. By default, the host

@@ -4,7 +4,7 @@ import os
 import signal
 import ssl
 from concurrent.futures.process import ProcessPoolExecutor
-from typing import List
+from typing import List, Tuple
 
 from loguru import logger
 
@@ -22,6 +22,7 @@ from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.queues.workers.MessageQueueWorker import queue_worker
 from pyjabber.queues.workers.ServerConnectionWorker import server_connection_worker
 from pyjabber.server_parameters import Parameters
+from pyjabber.utils import paths
 from pyjabber.utils.ServerUtils import setup_query_local_ip
 from pyjabber.webpage.adminPage import api_adminpage_app
 
@@ -52,23 +53,7 @@ class Server:
         self._bind_addresses = param.bind_addresses
 
         # Certs
-        default_cert_path = os.path.join(SERVER_FILE_PATH, "network", "certs")
-        cert_path = param.cert_path or default_cert_path
-        try:
-            if cert_path == default_cert_path:
-                os.makedirs(cert_path, exist_ok=True)
-            # A CA of its own (generated on the first start) signs the certificate
-            # of the host.
-            CertGenerator.ensure_ca(cert_path)
-            if not CertGenerator.check_hostname_cert_exists(param.host, cert_path):
-                CertGenerator.generate_hostname_cert(param.host, cert_path)
-        except FileNotFoundError as e:
-            logger.error(
-                f"{e.__class__.__name__}: Pass an existing directory in your system "
-                "to load the certs. "
-                f"Closing protocols"
-            )
-            raise SystemExit
+        cert_path, certfile, keyfile = self._setup_certs(param)
 
         try:
             trusted_cas = CertGenerator.check_trusted_cas(param.s2s_trusted_cas)
@@ -76,11 +61,12 @@ class Server:
             logger.error(f"Invalid s2s_trusted_cas: {e}")
             raise SystemExit
 
-        certfile = os.path.join(cert_path, f"{param.host}_cert.pem")
-        keyfile = os.path.join(cert_path, f"{param.host}_key.pem")
-
-        ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        ssl_context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        try:
+            ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            ssl_context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        except (OSError, ValueError) as e:  # includes ssl.SSLError
+            logger.error(f"Unable to load the certificate {certfile}: {e}")
+            raise SystemExit
 
         # Server-to-server (RFC 6120 §13.7.2, XEP-0178): both ends present their
         # certificate and check the other one, against the system CAs and the CAs
@@ -142,6 +128,60 @@ class Server:
     @property
     def ready(self):
         return self._ready
+
+    @staticmethod
+    def _setup_certs(param: Parameters) -> Tuple[str, str, str]:
+        """
+        The certificate of the server: the one given by the administrator
+        (cert_file, key_file), or one generated in the cert path and signed by the
+        local CA. Returns the cert path, the certificate and the key files.
+        """
+        if param.cert_file or param.key_file:
+            if not (param.cert_file and param.key_file):
+                logger.error("cert_file and key_file must be given together")
+                raise SystemExit
+            try:
+                problems = CertGenerator.check_own_cert(param.host, param.cert_file)
+            except (OSError, ValueError) as e:
+                logger.error(f"Unable to read the certificate {param.cert_file}: {e}")
+                raise SystemExit
+            for problem in problems:
+                logger.warning(f"Certificate: {problem}")
+            logger.info(f"Using the certificate {param.cert_file}")
+            cert_path = param.cert_path or os.path.dirname(
+                os.path.abspath(param.cert_file)
+            )
+            return cert_path, param.cert_file, param.key_file
+
+        cert_path = param.cert_path or paths.default_cert_path()
+        try:
+            if not param.cert_path:
+                paths.make_private_dir(cert_path)
+            # A CA of its own (generated on the first start) signs the certificate
+            # of the host.
+            CertGenerator.ensure_ca(cert_path)
+            if not CertGenerator.check_hostname_cert_exists(param.host, cert_path):
+                CertGenerator.generate_hostname_cert(param.host, cert_path)
+        except FileNotFoundError as e:
+            logger.error(
+                f"{e.__class__.__name__}: Pass an existing directory in your system "
+                "to load the certs. "
+                f"Closing protocols"
+            )
+            raise SystemExit
+        except PermissionError as e:
+            logger.error(f"Unable to write the certificates in {cert_path}: {e}")
+            raise SystemExit
+
+        logger.info(
+            f"Certificates in {cert_path} (clients that check the certificate of "
+            f"the server must trust {CertGenerator.CA_CERT})"
+        )
+        return (
+            cert_path,
+            os.path.join(cert_path, f"{param.host}_cert.pem"),
+            os.path.join(cert_path, f"{param.host}_key.pem"),
+        )
 
     @staticmethod
     def _s2s_ssl_context(

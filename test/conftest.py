@@ -15,3 +15,11 @@ def model():
     mock.PubsubItems = ModelTest.PubsubItems
     mock.PendingSubs = ModelTest.PendingSubs
     yield mock
+
+
+@pytest.fixture(autouse=True)
+def pyjabber_home(tmp_path_factory, monkeypatch):
+    """The data directory of pyjabber (certificates) never is the user's one."""
+    home = tmp_path_factory.mktemp("pyjabber-home")
+    monkeypatch.setenv("PYJABBER_HOME", str(home))
+    return home

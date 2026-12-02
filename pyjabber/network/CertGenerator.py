@@ -1,10 +1,11 @@
 """
 Certificates of the server.
 
-Each installation has its own certificate authority (CA), generated in the cert
-path on the first start, which signs the certificate of the host. Earlier versions
-shipped a CA whose private key is public: it is replaced by a local one, and the
-servers never trust it.
+Unless the administrator gives its own certificate (e.g. from a public CA), each
+installation has its own certificate authority (CA), generated in the cert path on
+the first start, which signs the certificate of the host. Earlier versions shipped a
+CA whose private key is public: it is replaced by a local one, and the servers never
+trust it.
 """
 
 import datetime
@@ -240,3 +241,61 @@ def check_trusted_cas(paths: Iterable[str]) -> List[str]:
             )
         checked.append(path)
     return checked
+
+
+def _covers(pattern: str, host: str) -> bool:
+    """Whether a DNS name of a certificate (maybe a wildcard) matches ``host``."""
+    pattern, host = pattern.lower().rstrip("."), host.lower().rstrip(".")
+    if pattern.startswith("*."):
+        # A wildcard matches exactly one label (RFC 6125 §6.4.3)
+        return "." in host and host.split(".", 1)[1] == pattern[2:]
+    return pattern == host
+
+
+def check_own_cert(host: str, cert_file: str) -> List[str]:
+    """
+    Checks a certificate given by the administrator (e.g. from a public CA) for the
+    domain ``host``. Raises if it cannot be read; returns the problems found, which
+    do not stop the server but will make clients or remote servers reject it.
+    """
+    with open(cert_file, "rb") as f:
+        certs = x509.load_pem_x509_certificates(f.read())
+    cert = certs[0]  # the leaf; the rest of the file is its chain
+    problems = []
+
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        names = san.value.get_values_for_type(x509.DNSName)
+    except x509.ExtensionNotFound:
+        names = []
+    if not any(_covers(name, host) for name in names):
+        problems.append(
+            f"the certificate {cert_file} is not valid for {host} "
+            f"(its names: {', '.join(names) or 'none'})"
+        )
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if cert.not_valid_after_utc < now:
+        problems.append(
+            f"the certificate {cert_file} expired on {cert.not_valid_after_utc}"
+        )
+    elif cert.not_valid_before_utc > now:
+        problems.append(
+            f"the certificate {cert_file} is not valid until "
+            f"{cert.not_valid_before_utc}"
+        )
+
+    try:
+        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound:
+        eku = None
+    if eku is not None and ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
+        # A server is the TLS client of the S2S connections it opens, and the
+        # remote server checks the certificate for that use.
+        problems.append(
+            f"the certificate {cert_file} cannot authenticate TLS clients (no "
+            "clientAuth extended key usage, as in the certificates of Let's Encrypt "
+            "since 2026): the remote servers will reject it in the S2S connections "
+            "opened by this server. Client connections (C2S) are not affected"
+        )
+    return problems

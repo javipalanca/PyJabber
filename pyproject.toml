@@ -90,7 +90,6 @@ pyjabber = "pyjabber.__main__:main"
 pyjabber = [
     "db/*.sql",
     "config/config.yaml",
-    "network/certs/*.pem",
     "webpage/build/**/*",
     "../alembic_local/**/*"
 ]

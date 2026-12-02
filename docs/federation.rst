@@ -1,0 +1,190 @@
+=============================
+Certificates and federation
+=============================
+
+PyJabber encrypts every connection with TLS (STARTTLS). Client connections (C2S)
+only need a certificate for the domain of the server. Connections between servers
+(S2S, *federation*) also use the certificates to prove which domain each server is.
+
+
+Where the certificates are
+--------------------------
+
+Unless you give your own certificate (see below), on the first start PyJabber
+generates in its *cert path*:
+
+* ``ca_cert.pem`` and ``ca_key.pem``: a certificate authority (CA) of its own,
+  different in each installation.
+* ``<host>_cert.pem`` and ``<host>_key.pem``: the certificate of the domain, signed
+  by that CA.
+
+The private keys are written readable only by their owner. The cert path is, by
+default, the data directory of the user that runs the server:
+
+======================  ==============================================================
+Linux and other Unix    ``$XDG_DATA_HOME/pyjabber/certs`` (``~/.local/share/pyjabber/certs``)
+macOS                   ``~/Library/Application Support/pyjabber/certs``
+Windows                 ``%LOCALAPPDATA%\pyjabber\certs``
+======================  ==============================================================
+
+The environment variable ``PYJABBER_HOME`` replaces that data directory (the
+certificates go to ``$PYJABBER_HOME/certs``), and ``--cert_path`` (``cert_path`` in
+``Parameters``) sets the cert path itself. The server logs the cert path when it
+starts.
+
+Clients that check the certificate of the server must trust the ``ca_cert.pem`` of
+the cert path (or connect without checking it, like SPADE agents by default).
+
+.. warning::
+
+   PyJabber 0.4.x and older shipped a CA **together with its private key**, so
+   anyone could sign certificates trusted by those servers. That CA is not used any
+   more: if a cert path still holds it, the server replaces it with a new local CA
+   and regenerates the host certificate, and it refuses to trust it for S2S.
+
+
+Your own certificate
+--------------------
+
+To use a certificate from a public CA, or from the CA of your organisation, give the
+certificate (PEM, followed by its chain, like ``fullchain.pem``) and its private
+key. Nothing is generated then:
+
+.. code-block:: console
+
+  $ pyjabber --host example.com \
+      --cert /etc/letsencrypt/live/example.com/fullchain.pem \
+      --key /etc/letsencrypt/live/example.com/privkey.pem
+
+.. code-block:: python
+
+  Server(Parameters(host="example.com", cert_file="fullchain.pem", key_file="privkey.pem"))
+
+On start, the server warns (without stopping) if the certificate is not valid for
+the host, has expired, or cannot authenticate TLS clients (see below).
+
+
+How servers authenticate each other
+-----------------------------------
+
+When a server has a stanza for a domain that is not its own (e.g. a message from
+``alice@a.example`` to ``bob@b.example``), it opens a connection to that domain and:
+
+1. Negotiates TLS. Each server presents its certificate and checks the other one.
+   The server that opens the connection is the TLS *client*.
+2. Authenticates with SASL EXTERNAL (XEP-0178): the receiving server accepts the
+   connection for ``a.example`` only if the certificate presented is valid for
+   ``a.example``.
+
+A certificate is accepted if it is signed by:
+
+* one of the CAs of the operating system (the public CAs), or
+* one of the CAs given with ``--s2s_trusted_ca`` (``s2s_trusted_cas`` in
+  ``Parameters``). Repeat the option for several CAs.
+
+The local CA of a server is **not** trusted by itself: it proves nothing to other
+servers unless they choose to trust it.
+
+Stanzas wait while the connection is negotiated. If it cannot be established (the
+server is unreachable, or a certificate is rejected), messages and IQ requests are
+returned to their senders with a ``service-unavailable`` error.
+
+.. note::
+
+   Python's ``ssl`` module checks that the certificate a TLS client presents is
+   meant for client authentication. Certificates whose *extended key usage* lists
+   ``serverAuth`` only are rejected in the connections their server opens. This is
+   the case of **Let's Encrypt certificates issued since 2026**, which no longer
+   include ``clientAuth``. Such certificates work for client connections, but not
+   for federation: use a private CA (below), or a certificate with both usages.
+   Server Dialback (XEP-0220), which other XMPP servers use in that case, is not
+   supported yet.
+
+
+Federating your own servers (private CA)
+----------------------------------------
+
+The simplest setup for a private network (a laboratory, a multi-agent system with
+several SPADE servers...) is one CA for all the servers:
+
+1. Create the CA on one machine:
+
+   .. code-block:: console
+
+     $ python -c "from pyjabber.network import CertGenerator; CertGenerator.generate_ca('ca')"
+
+2. Copy ``ca/ca_cert.pem`` and ``ca/ca_key.pem`` into the cert path of every server,
+   before its first start (or delete the ``<host>_*.pem`` files there, so that they
+   are generated again with the new CA). Each server signs its own certificate
+   with it.
+3. Start every server trusting it:
+
+   .. code-block:: console
+
+     $ pyjabber --host a.example --s2s_trusted_ca ca/ca_cert.pem
+
+Keep ``ca_key.pem`` private: whoever has it can impersonate any of the servers.
+Once the host certificates exist, the servers only need ``ca_cert.pem``.
+
+
+Reaching the other servers
+--------------------------
+
+A remote domain is reached on its own name (DNS), at port 5269. DNS SRV records
+(``_xmpp-server._tcp``) are not looked up yet. Static routes set another address
+or port:
+
+.. code-block:: console
+
+  $ pyjabber --host a.example --s2s_route b.example=10.0.0.2:5279 --s2s_route c.example=xmpp.c.example
+
+.. code-block:: python
+
+  Parameters(s2s_routes={"b.example": ("10.0.0.2", 5279)})
+
+``--server_port`` sets the port where the server listens to other servers.
+
+
+Example: two servers on one machine
+-----------------------------------
+
+.. code-block:: console
+
+  $ mkdir ca && python -c "from pyjabber.network import CertGenerator; CertGenerator.generate_ca('ca')"
+  $ mkdir certs-a certs-b && cp ca/*.pem certs-a && cp ca/*.pem certs-b
+
+  $ pyjabber --host a.test --client_port 5222 --server_port 5269 --database_path a.db \
+      --cert_path certs-a --s2s_trusted_ca ca/ca_cert.pem --s2s_route b.test=127.0.0.1:5279
+
+  $ pyjabber --host b.test --client_port 5232 --server_port 5279 --database_path b.db \
+      --cert_path certs-b --s2s_trusted_ca ca/ca_cert.pem --s2s_route a.test=127.0.0.1:5269
+
+Clients of ``a.test`` connect to port 5222 and clients of ``b.test`` to 5232 (with
+``a.test`` and ``b.test`` resolving to ``127.0.0.1``, e.g. in ``/etc/hosts``).
+
+Each server needs its own database (``--database_path``, or
+``--database_in_memory``): by default it is ``pyjabber.db`` in the current
+directory. Both servers also try to open the admin and upload web server on port
+9090: the second one logs ``address already in use`` and goes on without it.
+
+
+Troubleshooting
+---------------
+
+The logs of both servers tell why a federation fails:
+
+``certificate verify failed: unable to get local issuer certificate``
+    The certificate of the other server is signed by a CA this one does not trust:
+    add it with ``--s2s_trusted_ca``.
+
+``certificate verify failed: unsuitable certificate purpose``
+    The certificate of the server that opened the connection has no ``clientAuth``
+    usage (see the note above). With OpenSSL 1.1 the message is ``unsupported
+    certificate purpose``.
+
+``certificate verify failed: Hostname mismatch``
+    The certificate of the remote server is not valid for its domain.
+
+``Unable to negotiate a stream with <domain>``
+    The connection could not be established or authenticated: the lines before it
+    say why. The stanzas waiting for it are returned to their senders.

@@ -52,6 +52,17 @@ Development branch after 0.4.5 (0.4.6b1 was published from it):
 * Generated certificates carry SubjectKeyIdentifier/AuthorityKeyIdentifier and
   extended key usages for TLS server and client (Python 3.13 strict checks), and
   their private keys are written readable only by their owner.
+* The certificates are kept in the data directory of the user
+  (``~/.local/share/pyjabber/certs`` on Linux, ``~/Library/Application
+  Support/pyjabber/certs`` on macOS, ``%LOCALAPPDATA%\pyjabber\certs`` on Windows;
+  ``$PYJABBER_HOME/certs`` if set) instead of inside the installed package. The
+  server logs where they are.
+* Own certificates: ``--cert``/``--key`` (``Parameters.cert_file``/``key_file``),
+  e.g. from a public CA. The server warns if the certificate does not cover the
+  host, has expired or lacks the ``clientAuth`` usage that federation needs (the
+  certificates of Let's Encrypt lack it since 2026).
+* ``--s2s_route DOMAIN=ADDRESS[:PORT]`` sets static S2S routes from the command line.
+* New documentation page: Certificates and federation.
 
 0.1.10 (2025-12-28)
 -------------------

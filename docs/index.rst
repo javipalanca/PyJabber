@@ -71,6 +71,7 @@ Documentation Index
     :maxdepth: 2
 
     installation
+    federation
     licence
     architecture
     api/index
