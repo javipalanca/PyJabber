@@ -2,7 +2,7 @@ import asyncio
 import ssl
 from concurrent.futures import ProcessPoolExecutor
 from socket import AddressFamily
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from attrs import define
 
@@ -29,6 +29,12 @@ class AppConfig:
     verbose: bool
     plugins: List[str]
     items: dict
+    # TLS context of the incoming server-to-server connections: it asks the remote
+    # server for its certificate, needed by SASL EXTERNAL (XEP-0178).
+    ssl_context_s2s_incoming: Optional[ssl.SSLContext] = None
+    # Static routes to remote servers: domain -> (address, port). The domains not
+    # listed here are reached on their own name, at the standard port 5269.
+    s2s_routes: Dict[str, Tuple[str, int]] = {}
 
 
 app_config: Optional[AppConfig] = None

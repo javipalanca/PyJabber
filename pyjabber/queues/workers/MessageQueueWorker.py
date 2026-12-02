@@ -1,5 +1,5 @@
 import asyncio
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Union
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
@@ -8,10 +8,9 @@ from pyjabber.queues.FailedRemoteConnection import FailedRemoteConnectionWrapper
 from pyjabber.queues.NewConnection import NewConnectionWrapper
 from pyjabber.queues.PendingMessage import PendingMessageWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
+from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.JID import JID
 from pyjabber.utils import ClarkNotation as CN
-
-STANZAS_NS = "urn:ietf:params:xml:ns:xmpp-stanzas"
 
 
 async def queue_worker():
@@ -26,7 +25,7 @@ async def queue_worker():
       messages into the pending messages buffer.
     """
     local_pending_stanzas: Dict[str, List[bytes]] = {}
-    remote_pending_stanzas: Dict[str, List[tuple[JID, bytes]]] = {}
+    remote_pending_stanzas: Dict[str, List[bytes]] = {}
 
     connection_manager = ConnectionManager()
 
@@ -75,7 +74,7 @@ async def queue_worker():
                     host = result.value
                     transport = await connection_manager.get_server_transport_host(host)
                     if transport and host in remote_pending_stanzas:
-                        for _, stanza_bytes in remote_pending_stanzas.pop(host):
+                        for stanza_bytes in remote_pending_stanzas.pop(host):
                             transport.write(stanza_bytes)
 
             elif isinstance(result, PendingMessageWrapper):
@@ -83,13 +82,21 @@ async def queue_worker():
                 payload = result.payload
 
                 if result.is_external:
-                    if jid.domain not in remote_pending_stanzas:
-                        remote_pending_stanzas[jid.domain] = []
-                        await s2s_queue.put(
-                            jid.domain
-                        )  # Put remote host on connection queue
+                    host = result.external_host
+                    if host not in remote_pending_stanzas:
+                        # The stream may have been negotiated since the stanza
+                        # was queued.
+                        transport = await connection_manager.get_server_transport_host(
+                            host
+                        )
+                        if transport:
+                            transport.write(payload)
+                            continue
 
-                    remote_pending_stanzas[jid.domain].append((jid, payload))
+                        remote_pending_stanzas[host] = []
+                        await s2s_queue.put(host)  # Connect to the remote server
+
+                    remote_pending_stanzas[host].append(payload)
                 else:
                     if str(jid) not in local_pending_stanzas:
                         local_pending_stanzas[str(jid)] = []
@@ -103,26 +110,39 @@ async def queue_worker():
                 else:
                     error_type, condition = "wait", "service-unavailable"
 
-                for jid, payload in remote_pending_stanzas.pop(host, []):
-                    stanza = ET.fromstring(payload)
-                    sender = stanza.attrib.get("from")
-                    if not sender:
+                for payload in remote_pending_stanzas.pop(host, []):
+                    bounce = _bounce(payload, error_type, condition)
+                    if bounce is None:
                         continue
-                    CN.update_namespace("jabber:client", stanza)
-                    stanza.attrib["from"] = str(jid)
-                    stanza.attrib["to"] = sender
-                    stanza.attrib["type"] = "error"
-                    stanza.attrib.setdefault("id", str(uuid4()))
-                    error = ET.SubElement(
-                        stanza, "{jabber:client}error", attrib={"type": error_type}
-                    )
-                    ET.SubElement(error, f"{{{STANZAS_NS}}}{condition}")
-
-                    bounce = ET.tostring(stanza)
                     for client in await connection_manager.get_transport_online(
-                        JID(sender)
+                        JID(bounce.attrib["to"])
                     ):
-                        client.transport.write(bounce)
+                        client.transport.write(ET.tostring(bounce))
 
     except asyncio.CancelledError:
         pass
+
+
+def _bounce(payload: bytes, error_type: str, condition: str) -> Optional[ET.Element]:
+    """
+    Error stanza that returns ``payload`` to its local sender (RFC 6120 §8.3).
+
+    Only messages and IQ requests are returned: an error is never answered with
+    another error (§8.3.1), IQ results need no answer and presences are dropped.
+    """
+    stanza = ET.fromstring(payload)
+    _, kind = CN.break_down(stanza.tag)
+    type_ = stanza.attrib.get("type")
+    if kind == "message":
+        if type_ == "error":
+            return None
+    elif kind != "iq" or type_ not in ("get", "set"):
+        return None
+
+    sender = stanza.attrib.get("from")
+    if not sender or "@" not in sender.split("/", 1)[0]:
+        return None  # no local user to return it to (e.g. sent by the server)
+
+    CN.update_namespace("jabber:client", stanza)
+    stanza.attrib.setdefault("id", str(uuid4()))
+    return SE.error_stanza(stanza, error_type, condition, "jabber:client")

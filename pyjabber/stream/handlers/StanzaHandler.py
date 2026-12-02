@@ -11,7 +11,7 @@ from pyjabber.plugins.PluginManager import PluginManager
 from pyjabber.queues.PendingMessage import PendingMessageWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.stream.JID import JID
-from pyjabber.utils import ClarkNotation as CN
+from pyjabber.stream.server.routing import is_local, route_remote
 from pyjabber.utils.Exceptions import InternalServerError
 
 
@@ -54,6 +54,13 @@ class StanzaHandler:
 
         :param element: The stanza in the ElementTree format
         """
+        to = element.attrib.get("to")
+        if to and not is_local(to):
+            # Remote entity (S2S): the server stamps the sender (RFC 6120 §8.1.2.1)
+            element.attrib["from"] = str(self._jid)
+            await route_remote(element)
+            return
+
         res = await self._pluginManager.feed(element)
         if res:
             if res.lstrip().startswith(b"<error"):
@@ -96,21 +103,9 @@ class StanzaHandler:
         if jid.domain in self._domains:
             await self.deliver_local_message(jid, element)
 
-        # Remote protocols
+        # Remote server (S2S)
         else:
-            ns, tag = CN.break_down(element.tag)
-            if ns == "jabber:client":
-                CN.update_namespace("jabber:server", element)
-
-            buffer = await self._connections.get_server_transport_host(jid.domain)
-            if buffer:
-                buffer.write(ET.tostring(element))
-            else:
-                await self._message_queue.put(
-                    PendingMessageWrapper(
-                        jid, ET.tostring(element), external_host=jid.domain
-                    )
-                )
+            await route_remote(element)
 
     async def deliver_local_message(self, jid: JID, element: ET.Element):
         """

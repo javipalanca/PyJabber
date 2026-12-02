@@ -48,6 +48,7 @@ class Server:
         self._http_apps = []
         self._connection_timeout = param.connection_timeout
         self._database_in_memory = param.database_in_memory
+        self._bind_addresses = param.bind_addresses
 
         # Certs
         cert_path = param.cert_path or os.path.join(
@@ -70,13 +71,22 @@ class Server:
             keyfile=os.path.join(cert_path, f"{param.host}_key.pem"),
         )
 
-        ssl_context_s2s = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-        ssl_context_s2s.check_hostname = False
-        ssl_context_s2s.verify_mode = ssl.CERT_NONE
-        ssl_context_s2s.load_cert_chain(
-            certfile=os.path.join(cert_path, f"{param.host}_cert.pem"),
-            keyfile=os.path.join(cert_path, f"{param.host}_key.pem"),
+        certfile = os.path.join(cert_path, f"{param.host}_cert.pem")
+        keyfile = os.path.join(cert_path, f"{param.host}_key.pem")
+        ca_file = os.path.join(cert_path, "ca_cert.pem")
+
+        # Server-to-server (RFC 6120 §13.7.2, XEP-0178): both ends present their
+        # certificate and check the other one, against the system CAs and the CA
+        # that signs the generated certificates.
+        ssl_context_s2s = self._s2s_ssl_context(
+            ssl.Purpose.SERVER_AUTH, certfile, keyfile, ca_file
         )
+        ssl_context_s2s_incoming = self._s2s_ssl_context(
+            ssl.Purpose.CLIENT_AUTH, certfile, keyfile, ca_file
+        )
+        # A remote server without certificate can still connect: it fails SASL
+        # EXTERNAL afterwards, with a proper <not-authorized/> answer.
+        ssl_context_s2s_incoming.verify_mode = ssl.CERT_OPTIONAL
 
         domains = ["127.0.0.1", self._host]
         if self._public_ip:
@@ -87,6 +97,8 @@ class Server:
             domains=domains,
             ssl_context=ssl_context,
             ssl_context_s2s=ssl_context_s2s,
+            ssl_context_s2s_incoming=ssl_context_s2s_incoming,
+            s2s_routes=dict(param.s2s_routes),
             connection_timeout=param.connection_timeout,
             family=self._family,
             server_port=self._server_port,
@@ -123,6 +135,24 @@ class Server:
     def ready(self):
         return self._ready
 
+    @staticmethod
+    def _s2s_ssl_context(
+        purpose: ssl.Purpose, certfile: str, keyfile: str, ca_file: str
+    ) -> ssl.SSLContext:
+        context = ssl.create_default_context(purpose)
+        # Python >= 3.13 enables strict X.509 checks by default, that the bundled
+        # CA and the certificates it signed do not pass (no key identifiers).
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        if os.path.isfile(ca_file):
+            context.load_verify_locations(cafile=ca_file)
+        return context
+
+    def _listen_addresses(self):
+        if self._bind_addresses:
+            return list(self._bind_addresses)
+        return [self._host, self._public_ip] if self._public_ip else [self._host]
+
     async def run_server(self):
         """
         Launches the configured protocols, and returns a coroutine.
@@ -151,9 +181,7 @@ class Server:
                         namespace="jabber:client",
                         connection_timeout=self._connection_timeout,
                     ),
-                    host=[self._host, self._public_ip]
-                    if self._public_ip
-                    else [self._host],
+                    host=self._listen_addresses(),
                     port=self._client_port,
                     family=self._family,
                 )
@@ -173,9 +201,7 @@ class Server:
                         namespace="jabber:server",
                         connection_timeout=self._connection_timeout,
                     ),
-                    host=[self._host, self._public_ip]
-                    if self._public_ip
-                    else [self._host],
+                    host=self._listen_addresses(),
                     port=self._server_port,
                     family=self._family,
                 )

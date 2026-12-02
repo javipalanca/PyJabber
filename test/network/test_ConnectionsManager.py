@@ -109,10 +109,20 @@ async def test_jid_of_a_closed_connection_is_known_once(cm):
     assert await cm.get_jid(PEER) is None
 
 
-async def test_outgoing_server_connections(cm):
+def open_transport():
     transport = MagicMock()
+    transport.is_closing.return_value = False
+    return transport
+
+
+async def test_outgoing_server_connections(cm):
+    transport = open_transport()
     await cm.connection_server(PEER, transport, "remote.org")
     assert cm._remoteList[PEER] == Server("remote.org", transport)
+    # Stanzas only go through a negotiated stream
+    assert await cm.has_server_connection("remote.org")
+    assert await cm.get_server_transport_host("remote.org") is None
+    await cm.set_server_ready(PEER)
     assert await cm.get_server_transport_host("remote.org") is transport
     assert await cm.get_server_transport_peer(PEER) is transport
     assert await cm.get_server_host(PEER) == "remote.org"
@@ -123,18 +133,30 @@ async def test_outgoing_server_connections(cm):
     await cm.update_host(PEER2, "other.org")  # unknown peer: only logged
     assert await cm.get_host(PEER) == "other.org"
 
-    new_transport = MagicMock()
+    new_transport = open_transport()
     await cm.update_transport_server(new_transport, PEER)
     assert cm._remoteList[PEER].transport is new_transport
 
-    await cm.close_server(PEER)
+    closed = await cm.close_server(PEER)
+    assert closed.ready
     new_transport.write.assert_called_once_with(b"</stream:stream>")
+    new_transport.close.assert_called_once()
+    assert not await cm.has_server_connection("other.org")
     assert await cm.get_host(PEER) == "other.org"  # kept for the presence clean-up
     assert await cm.get_host(PEER) is None
+    assert await cm.close_server(PEER) is None  # already closed: nothing to do
+
+
+async def test_closing_an_already_closed_transport_writes_nothing(cm):
+    transport = MagicMock()
+    transport.is_closing.return_value = True
+    await cm.connection_server(PEER, transport, "remote.org")
+    assert not (await cm.close_server(PEER)).ready
+    transport.write.assert_not_called()
 
 
 async def test_incoming_server_connections(cm):
-    transport = MagicMock()
+    transport = open_transport()
     transport.get_extra_info.return_value = "ssl-object"
     await cm.connection_server_incoming(PEER, transport, "remote.org")
 
@@ -149,6 +171,25 @@ async def test_incoming_server_connections(cm):
     assert await cm.get_host(PEER) == "remote.org"
 
     await cm.close_server_incoming(PEER)  # unknown peer: only logged
+
+
+async def test_incoming_server_authentication(cm):
+    plain, tls = open_transport(), open_transport()
+    tls.get_extra_info.return_value = "ssl-object"
+    await cm.connection_server_incoming(PEER, plain)
+    assert await cm.get_server_incoming_host(PEER) is None
+
+    # STARTTLS: SASL EXTERNAL reads the certificate from the new transport
+    await cm.update_transport_server_incoming(tls, PEER)
+    assert await cm.get_connection_ssl_certificate(PEER) == "ssl-object"
+
+    await cm.set_host_server_incoming(PEER, "remote.org")
+    assert await cm.get_server_incoming_host(PEER) == "remote.org"
+
+    with pytest.raises(KeyError):
+        await cm.set_host_server_incoming(PEER2, "remote.org")
+    with pytest.raises(KeyError):
+        await cm.set_server_ready(PEER2)
 
 
 async def test_set_host(cm):

@@ -1,170 +1,82 @@
+"""
+Client-to-server end to end: a pyjabber server in a subprocess and slixmpp clients.
+"""
+
 import asyncio
-import ssl
 
 import pytest
-from slixmpp import ClientXMPP
-from slixmpp.exceptions import IqError
 
-from pyjabber.features.presence.PresenceFeature import Presence
-from pyjabber.server import Server
-from pyjabber.server_parameters import Parameters
+from test.e2e.clients import TIMEOUT, Client
+from test.e2e.servers import PLUGINS
+
+HOST = "localhost"
 
 
-class DummyClient(ClientXMPP):
-    def __init__(self, jid, password):
-        ClientXMPP.__init__(self, jid, password)
-        self.ssl_context.check_hostname = False
-        self.ssl_context.verify_mode = ssl.CERT_NONE
-        self.add_event_handler("session_start", self.session_start)
-        self.add_event_handler("register", self.register)
-        self.register_plugin("xep_0077")
+@pytest.fixture
+def server(start_servers):
+    (server,) = start_servers({HOST: {}}, federate=False)
+    return server
 
-    def session_start(self, event):
-        pass
 
-    async def register(self, event):
-        resp = self.Iq()
-        resp["type"] = "set"
-        resp["register"]["username"] = self.boundjid.user
-        resp["register"]["password"] = self.password
+async def test_connection(server):
+    client = Client(f"test@{HOST}")
+    await client.start(server.client_port)
+    try:
+        assert client.boundjid.bare == f"test@{HOST}"
+        assert client.boundjid.resource
+    finally:
+        await client.stop()
 
+
+async def test_unauthorized(start_servers):
+    # Without in-band registration, an unknown account cannot log in
+    plugins = [p for p in PLUGINS if p != "jabber:iq:register"]
+    (server,) = start_servers({HOST: {"plugins": plugins}}, federate=False)
+
+    client = Client(f"test@{HOST}", password="4321")
+    failed = asyncio.get_running_loop().create_future()
+    client.add_event_handler("failed_auth", lambda _: failed.set_result(True))
+    client.connect(host="127.0.0.1", port=server.client_port)
+    try:
+        await asyncio.wait_for(failed, TIMEOUT)
+        assert not client.session.done()
+    finally:
+        await client.stop()
+
+
+async def test_roster(server):
+    client = Client(f"roster@{HOST}")
+    await client.start(server.client_port)
+    try:
+        await client.update_roster(f"friend@{HOST}", name="Friend")
+        roster = await client.get_roster()
+        items = roster["roster"]["items"]
+        assert items[f"friend@{HOST}"]["name"] == "Friend"
+        assert items[f"friend@{HOST}"]["subscription"] == "none"
+    finally:
+        await client.stop()
+
+
+async def test_init_presence(server):
+    alice = Client(f"alice@{HOST}")
+    carol = Client(f"carol@{HOST}")
+    await alice.start(server.client_port)
+    await carol.start(server.client_port)
+    try:
+        carol.send_presence(pto=f"alice@{HOST}", ptype="subscribe")
+        await alice.next_presence(type="subscribe", from_=f"carol@{HOST}")
+        alice.send_presence(pto=f"carol@{HOST}", ptype="subscribed")
+        # The approval comes with the presence of alice's available resource
+        await carol.next_presence(type="subscribed")
+        await carol.next_presence(type="available", from_=str(alice.boundjid))
+
+        # A new resource of carol receives alice's presence on its initial presence
+        tablet = Client(f"carol@{HOST}")
+        await tablet.start(server.client_port)
         try:
-            await resp.send()
-        except IqError:
-            pass
-
-
-@pytest.mark.asyncio
-async def test_connection():
-    class Disconnect(DummyClient):
-        def __init__(self, jid, password):
-            DummyClient.__init__(self, jid, password)
-            self._session_reached = False
-
-        def session_start(self, event):
-            self._session_reached = True
-            self.disconnect()
-
-    server = Server(Parameters(database_in_memory=True))
-    server_task = asyncio.create_task(server.start())
-    await server.ready.wait()
-
-    client = Disconnect(jid="test@localhost", password="1234")
-    assert client._session_reached is False
-
-    try:
-        client.connect()
-        await asyncio.wait_for(client.disconnected, 5)
+            await tablet.next_presence(type="available", from_=str(alice.boundjid))
+        finally:
+            await tablet.stop()
     finally:
-        server_task.cancel()
-        await server_task
-
-    assert client._session_reached
-
-
-@pytest.mark.asyncio
-async def test_unauthorized():
-    class Disconnect(DummyClient):
-        def __init__(self, jid, password):
-            DummyClient.__init__(self, jid, password)
-            self.add_event_handler("session_start", self.session_start)
-            self.login_reached = asyncio.Future()
-
-        def session_start(self, event):
-            self.login_reached.set_result("REACHED")
-            self.disconnect()
-
-    server = Server(
-        Parameters(
-            database_path="./pyjabber.db",
-            plugins=[
-                # 'jabber:iq:register',
-                "jabber:x:data",
-                "urn:xmpp:ping",
-            ],
-        )
-    )
-    server_task = asyncio.create_task(server.start())
-    await server.ready.wait()
-
-    try:
-        client = Disconnect(jid="test@localhost", password="4321")
-        client.connect()
-        try:
-            await asyncio.wait_for(client.disconnected, 5)
-            if (
-                client.login_reached.done()
-                and client.login_reached.result() == "REACHED"
-            ):
-                pytest.fail("Client was able to login")
-        except asyncio.TimeoutError:
-            assert pytest.fail("Server unreachable")
-
-    finally:
-        server_task.cancel()
-        await server_task
-
-
-@pytest.mark.asyncio
-async def test_roster():
-    class Client(DummyClient):
-        def __init__(self, jid, password):
-            DummyClient.__init__(self, jid, password)
-            self.add_event_handler("session_start", self.session_start)
-            self.add_event_handler("roster_update", self.roster_updated)
-
-        def session_start(self, event):
-            self.get_roster()
-
-        def roster_updated(self, event):
-            self.disconnect()
-
-    server = Server(Parameters(database_in_memory=True))
-    server_task = asyncio.create_task(server.start())
-    await server.ready.wait()
-
-    try:
-        client = Client(jid="roster_test_1@localhost", password="1234")
-        client.connect()
-        await asyncio.wait_for(client.disconnected, 5)
-
-    finally:
-        server_task.cancel()
-        await server_task
-
-    presence = Presence()
-
-    assert "a" == 21
-
-
-@pytest.mark.asyncio
-async def test_init_presence():
-    class Client(DummyClient):
-        def __init__(self, jid, password):
-            DummyClient.__init__(self, jid, password)
-            self.add_event_handler("session_start", self.session_start)
-
-        def session_start(self, event):
-            self.send_presence()
-            self.disconnect()
-
-    server = Server(Parameters(database_in_memory=True))
-    server_task = asyncio.create_task(server.start())
-    await server.ready.wait()
-
-    try:
-        client = Client(jid="test@localhost", password="1234")
-        client.connect()
-        await asyncio.wait_for(client.disconnected, 5)
-
-    finally:
-        server_task.cancel()
-        await server_task
-
-    presence = Presence()
-
-    assert "a" == 21
-
-
-if __name__ == "__main__":
-    pytest.main()
+        await alice.stop()
+        await carol.stop()

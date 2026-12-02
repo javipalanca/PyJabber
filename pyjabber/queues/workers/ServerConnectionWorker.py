@@ -11,6 +11,9 @@ from pyjabber.network.protocols.XMLProtocolServerOutgoing import (
 from pyjabber.queues.FailedRemoteConnection import FailedRemoteConnectionWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 
+# RFC 6120 §3.2.2: port of the fallback process, used without SRV records
+DEFAULT_S2S_PORT = 5269
+
 
 async def server_connection_worker():
     """
@@ -26,9 +29,14 @@ async def server_connection_worker():
         while True:
             host = await server_queue.get()
 
-            already_open = await connection_manager.get_server_transport_host(host)
-            if already_open:
+            # Negotiated or being negotiated: the queued stanzas are sent when
+            # it is ready, or returned to their senders if it fails.
+            if await connection_manager.has_server_connection(host):
                 continue
+
+            address, port = AppConfig.app_config.s2s_routes.get(
+                host, (host, DEFAULT_S2S_PORT)
+            )
 
             # A failed connection must not stop the worker for the other hosts.
             try:
@@ -38,8 +46,8 @@ async def server_connection_worker():
                         host=host,
                         connection_timeout=AppConfig.app_config.connection_timeout,
                     ),
-                    host=host,
-                    port=AppConfig.app_config.server_port,
+                    host=address,
+                    port=port,
                     family=AppConfig.app_config.family,
                 )
 

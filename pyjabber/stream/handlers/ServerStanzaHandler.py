@@ -1,49 +1,43 @@
-import asyncio
 import xml.etree.ElementTree as ET
 from asyncio import Transport
 
-from pyjabber import AppConfig
-from pyjabber.features.presence.PresenceFeature import Presence
+from loguru import logger
+
 from pyjabber.network.ConnectionManager import ConnectionManager
 from pyjabber.queues.NewConnection import NewConnectionWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 
 
 class ServerStanzaHandler:
+    """
+    Stanza handler of a negotiated stream opened by this server to a remote one.
+
+    S2S streams are unidirectional (RFC 6120 §4.1): this stream only sends stanzas,
+    the remote server sends its own through the stream it opens to us.
+    """
+
     def __init__(self, transport: Transport) -> None:
-        self._ip = AppConfig.app_config.ip
         self._transport = transport
         self._peername = transport.get_extra_info("peername")
-
         self._connections = ConnectionManager()
+        self._host = None
 
-        self._host = self._connections.get_host(self._peername)
+    @property
+    def transport(self):
+        return self._transport
 
-        self._presenceManager = Presence()
+    @transport.setter
+    def transport(self, transport):
+        self._transport = transport
 
-        self._message_queue = get_queue(QueueName.MESSAGES)
-        self._connection_queue: asyncio.Queue = get_queue(QueueName.CONNECTIONS)
-
-        self._message_persistence = AppConfig.app_config.message_persistence
-
-        self._functions = {
-            "{jabber:client}iq": self.handle_iq,
-            "{jabber:client}message": self.handle_msg,
-            "{jabber:client}presence": self.handle_pre,
-        }
-
-        get_queue(QueueName.CONNECTIONS).put_nowait(
-            NewConnectionWrapper(self._host, False)
+    async def start(self):
+        self._host = await self._connections.get_server_host(self._peername)
+        # Send the stanzas that were waiting for this connection
+        await get_queue(QueueName.CONNECTIONS).put(
+            NewConnectionWrapper(self._host, client=False)
         )
 
     async def feed(self, element: ET.Element):
-        pass
-
-    async def handle_iq(self, element: ET.Element):
-        pass
-
-    async def handle_msg(self, element: ET.Element):
-        pass
-
-    async def handle_pre(self, element: ET.Element):
-        pass
+        logger.debug(
+            f"Ignored <{element.tag}> received from <{self._host}> on our stream"
+        )

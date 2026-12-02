@@ -160,9 +160,11 @@ async def test_server_connection_worker_survives_a_failed_connection(monkeypatch
         }.get,
     )
     manager = MagicMock()
-    manager.get_server_transport_host = AsyncMock(return_value=None)
+    manager.has_server_connection = AsyncMock(return_value=False)
     monkeypatch.setattr(ServerConnectionWorker, "ConnectionManager", lambda: manager)
-    monkeypatch.setattr(ServerConnectionWorker.AppConfig, "app_config", MagicMock())
+    config = MagicMock()
+    config.s2s_routes = {"c.org": ("10.0.0.3", 5270)}
+    monkeypatch.setattr(ServerConnectionWorker.AppConfig, "app_config", config)
     loop = asyncio.get_running_loop()
     create = AsyncMock(side_effect=[socket.gaierror(), ConnectionRefusedError(), None])
 
@@ -176,8 +178,53 @@ async def test_server_connection_worker_survives_a_failed_connection(monkeypatch
         await task
 
     assert create.await_count == 3
+    # remote servers on their own name, at the standard port, unless routed
+    targets = [(c.kwargs["host"], c.kwargs["port"]) for c in create.await_args_list]
+    assert targets == [("a.org", 5269), ("b.org", 5269), ("10.0.0.3", 5270)]
     failures = [connections.get_nowait() for _ in range(connections.qsize())]
     assert [(f.value, f.reason) for f in failures] == [
         ("a.org", "remote-server-not-found"),
         ("b.org", "service-unavailable"),
     ]
+
+
+async def test_stanza_for_a_server_negotiated_meanwhile_is_sent(worker):
+    put, connections, queues = worker
+    transport = MagicMock()
+    connections.servers["remote.org"] = transport
+    await put("msg", PendingMessageWrapper(None, b"m0", external_host="remote.org"))
+    transport.write.assert_called_once_with(b"m0")
+    assert queues["s2s"].empty()
+
+
+async def test_only_messages_and_iq_requests_are_bounced(worker):
+    put, connections, _ = worker
+    sender = Client(USER, MagicMock(), True)
+    connections.clients.append(sender)
+    for stanza in (
+        b"<iq xmlns='jabber:server' type='get' id='i1' from='user@localhost/r1' "
+        b"to='remote.org'><ping xmlns='urn:xmpp:ping'/></iq>",
+        b"<iq xmlns='jabber:server' type='result' id='i2' from='user@localhost/r1' "
+        b"to='friend@remote.org/r'/>",
+        b"<presence xmlns='jabber:server' from='user@localhost/r1' "
+        b"to='friend@remote.org'/>",
+        b"<message xmlns='jabber:server' type='error' from='user@localhost/r1' "
+        b"to='friend@remote.org'/>",
+        b"<message xmlns='jabber:server' from='localhost' to='friend@remote.org'/>",
+    ):
+        await put(
+            "msg", PendingMessageWrapper(None, stanza, external_host="remote.org")
+        )
+    await put("con", FailedRemoteConnectionWrapper("remote.org", "service-unavailable"))
+
+    (bounce,) = [ET.fromstring(w) for w in writes(sender)]
+    assert bounce.tag == "{jabber:client}iq"
+    assert bounce.attrib == {
+        "type": "error",
+        "id": "i1",
+        "from": "remote.org",
+        "to": "user@localhost/r1",
+    }
+    error = bounce.find("{jabber:client}error")
+    assert error.attrib["type"] == "wait"
+    assert error.find(f"{{{STANZAS}}}service-unavailable") is not None

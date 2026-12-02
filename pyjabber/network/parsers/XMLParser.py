@@ -98,7 +98,7 @@ class XMLParser(ContentHandler):
 
         if name == STREAM_ELEMENT:
             self._closed = True
-            asyncio.create_task(self._connection_manager.close(self._peer))
+            self._close_stream()
             self._stack.clear()
             return
 
@@ -137,6 +137,10 @@ class XMLParser(ContentHandler):
 
         else:
             elem.text = (elem.text or "") + content
+
+    def _close_stream(self) -> None:
+        """The peer closed its stream: close ours and the connection."""
+        asyncio.create_task(self._connection_manager.close(self._peer))
 
     def reset_stack(self) -> None:
         self._stack.clear()

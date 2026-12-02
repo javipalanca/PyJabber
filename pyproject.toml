@@ -136,7 +136,7 @@ commands = ruff check pyjabber
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 pythonpath = ["."]
-norecursedirs = [".git", "s2s", "e2e", "webpage", "alembic_local"]
+norecursedirs = [".git", "webpage", "alembic_local"]
 testpaths = ["test"]
 
 [tool.ruff]

@@ -25,9 +25,15 @@ class PluginManager:
         self._plugins: Dict[str, object] = {
             "jabber:iq:roster": Roster(),
             "urn:xmpp:ping": Ping,
-            "urn:xmpp:http:upload:0": HTTPFieldUpload(),
             "jabber:iq:rpc": RPC(),
         }
+
+        # Created by the server along with its HTTP server, only when enabled
+        if (
+            "urn:xmpp:http:upload:0" in AppConfig.app_config.plugins
+            and "upload.$" in AppConfig.app_config.items
+        ):
+            self._plugins["urn:xmpp:http:upload:0"] = HTTPFieldUpload()
 
         if any(
             p.startswith("http://jabber.org/protocol/disco")
