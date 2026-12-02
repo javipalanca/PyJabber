@@ -1,24 +1,26 @@
 import asyncio
+from typing import Union
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 import loguru
-from sqlalchemy import and_, delete
 
 from pyjabber import AppConfig
-from pyjabber.db.database import DB
-from pyjabber.db.model import Model
 from pyjabber.network.ConnectionManager import ConnectionManager
+from pyjabber.plugins.xep_0060.error import ErrorType, error_response
+from pyjabber.plugins.xep_0060.PubSubMixin import (
+    PUBSUB_NS,
+    PUBSUB_OWNER_NS,
+    PubSubMixin,
+)
 from pyjabber.plugins.xep_0060.types import (
     Affiliation,
-    NodeAttrib,
-    SubscribersAttrib,
+    Node,
+    NodeItem,
+    Subscriber,
     Subscription,
 )
-from pyjabber.plugins.xep_0060.error import ErrorType, error_response
-from pyjabber.plugins.xep_0060.PubSubMixin import PubSubMixin
 from pyjabber.plugins.xep_0060.utils import success_response
-from pyjabber.plugins.xep_0060.types import Node, NodeItem, Subscriber
 from pyjabber.stanzas.Message import Message
 from pyjabber.stream.JID import JID
 
@@ -43,11 +45,11 @@ class PubSub(PubSubMixin):
         "subscriptions": "retrieve_subscriptions",
         "items": "retrieve_items_node",
         "publish": "publish",
-        # "retract": "retract",
+        "retract": "retract",
         "create": "create_node",
         "configure": "configure_node",
         "delete": "delete_node",
-        "purge": "purge_node",
+        "purge": "purge",
         "default": "get_default_node_config",
     }
 
@@ -84,40 +86,56 @@ class PubSub(PubSubMixin):
         try:
             operation_function = self._retrieve_operation(jid, element)
             return await operation_function(element, jid)
-        except Exception as e:
-            loguru.logger.error("PUBSUB: ", e)
+        except Exception:
+            # Answer the request: the client would otherwise wait until its timeout.
+            loguru.logger.exception(f"PUBSUB: error handling a request from {jid}")
+            return error_response(element, jid, ErrorType.INTERNAL_SERVER_ERROR)
+
+    def _node(self, node: str) -> Union[Node, None]:
+        return next((n for n in self._nodes if n["node"] == node), None)
+
+    def _subscription(self, node: str, jid: JID) -> Union[Subscriber, None]:
+        return next(
+            (
+                s
+                for s in self._subscribers
+                if s["node"] == node and s["jid"] == jid.bare()
+            ),
+            None,
+        )
+
+    def _can_publish(self, node: Node, jid: JID) -> bool:
+        if node["owner"] == jid.bare():
+            return True
+        sub = self._subscription(node["node"], jid)
+        return sub is not None and sub["affiliation"] in (
+            Affiliation.OWNER,
+            Affiliation.PUBLISHER,
+        )
 
     async def create_node(self, element: ET.Element, jid: JID):
         """
         Creates a new node in the pubsub service.
         The owner will be the creator of the node.
-        Configuration can be included in the creation with a form in the IQ request.
         """
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        create = pubsub.find("{http://jabber.org/protocol/pubsub}create")
-        config = pubsub.find("{http://jabber.org/protocol/pubsub}config")
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        create = pubsub.find(f"{{{PUBSUB_NS}}}create")
 
         new_node = create.attrib.get("node")
         if not new_node:
             return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
 
-        # Node already exists
-        async with self._lock:
-            match_node = next(
-                (node for node in self._nodes if node["node"] == new_node), None
-            )
-
+        match_node = self._node(new_node)
         if match_node:
             if match_node["owner"] == jid.bare():
                 iq_res, pubsub = success_response(element)
-                ET.SubElement(pubsub, "create", attrib={"node": new_node})
+                ET.SubElement(
+                    pubsub, f"{{{PUBSUB_NS}}}create", attrib={"node": new_node}
+                )
                 return ET.tostring(iq_res)
-            else:
-                return error_response(element, jid, ErrorType.CONFLICT)
+            return error_response(element, jid, ErrorType.CONFLICT)
 
-        if config:  # pragma: no cover
-            pass  # TODO: create node with given configuration
-
+        # TODO: create the node with the configuration form of <configure/>, if any.
         item: Node = {
             "node": new_node,
             "owner": jid.bare(),
@@ -127,79 +145,67 @@ class PubSub(PubSubMixin):
         }
 
         insert_item = await self._insert_pubsub_node_database(item)
-        if insert_item:
-            await self._insert_pubsub_node_memory(insert_item)
+        await self._insert_pubsub_node_memory(insert_item or item)
 
         iq_res, pubsub = success_response(element)
-        ET.SubElement(pubsub, "create", attrib={"node": new_node})
+        ET.SubElement(pubsub, f"{{{PUBSUB_NS}}}create", attrib={"node": new_node})
         return ET.tostring(iq_res)
 
     async def delete_node(self, element: ET.Element, jid: JID):
         """
-        Deletes a specific node in the pubsub service.
-        ONLY the owner has the permissions to delete.
+        Deletes a node, its items and its subscriptions. ONLY the owner can delete it.
         """
-        pubsub = element.find("{http://jabber.org/protocol/pubsub#owner}pubsub")
-        delete = pubsub.find("{http://jabber.org/protocol/pubsub#owner}delete")
+        pubsub = element.find(f"{{{PUBSUB_OWNER_NS}}}pubsub")
+        delete = pubsub.find(f"{{{PUBSUB_OWNER_NS}}}delete")
         delete_node = delete.attrib.get("node")
 
         if not delete_node:
-            return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
+            return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
-        match_node = next(
-            (node for node in self._nodes if node["node"] == delete_node), None
-        )
+        match_node = self._node(delete_node)
         if not match_node:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
         if match_node["owner"] != jid.bare():
             return error_response(element, jid, ErrorType.FORBIDDEN)
 
-        await self._delete_pubsub_database(match_node["node"])
-        await self._delete_pubsub_memory(match_node["node"])
+        await self._delete_pubsub_node_database(delete_node)
+        await self._delete_pubsub_node_memory(delete_node)
 
-        iq_res, _ = success_response(element)
+        iq_res, pubsub_res = success_response(element)
+        iq_res.remove(pubsub_res)
         return ET.tostring(iq_res)
 
     async def retrieve_items_node(self, element: ET.Element, jid: JID):
         """
-        Retrieve all items for a specific node
+        Retrieve all items of a node. Allowed for the owner, publishers and subscribers.
         """
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        items = pubsub.find("{http://jabber.org/protocol/pubsub}items")
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        items = pubsub.find(f"{{{PUBSUB_NS}}}items")
         node = items.attrib.get("node")
 
         if node is None:
-            return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
+            return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
-        match_node = next((node for node in self._nodes if node["node"] == node), None)
+        match_node = self._node(node)
         if not match_node:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
-        if match_node["owner"] != jid.bare():
-            is_subscribed = any(
-                s["jid"] == jid.bare()
-                and s["subscription"] in [Affiliation.MEMBER, Affiliation.PUBLISHER]
-                for s in self._subscribers
-            )
-
-            if is_subscribed is False:
+        if not self._can_publish(match_node, jid):
+            sub = self._subscription(node, jid)
+            if sub is None or sub["subscription"] != Subscription.SUBSCRIBED.value:
                 return error_response(element, jid, ErrorType.FORBIDDEN)
 
-        items_list = self._node_items.get(node, [])
+        async with self._lock:
+            items_list = list(self._node_items.get(node, []))
 
         iq_res, pubsub_res = success_response(element)
         items_res = ET.SubElement(
-            pubsub_res,
-            "{http://jabber.org/protocol/pubsub}items",
-            attrib={"node": match_node["node"]},
+            pubsub_res, f"{{{PUBSUB_NS}}}items", attrib={"node": node}
         )
-
         for i in items_list:
             item = ET.SubElement(
-                items_res,
-                "{http://jabber.org/protocol/pubsub}item",
-                attrib={"id": i["item_id"]},
+                items_res, f"{{{PUBSUB_NS}}}item", attrib={"id": i["item_id"]}
             )
             item.append(ET.fromstring(i["payload"]))
 
@@ -207,16 +213,15 @@ class PubSub(PubSubMixin):
 
     async def subscribe(self, element: ET.Element, jid: JID):
         """
-        Subscribe to a specific node
-        The default affiliation will be PUBLISHER
+        Subscribe to a node. New subscribers get the MEMBER affiliation.
         """
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        subscribe = pubsub.find("{http://jabber.org/protocol/pubsub}subscribe")
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        subscribe = pubsub.find(f"{{{PUBSUB_NS}}}subscribe")
         node = subscribe.attrib.get("node")
         jid_request = subscribe.attrib.get("jid")
 
         if node is None:
-            return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
+            return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
         if jid_request is None:
             return error_response(element, jid, ErrorType.INVALID_JID)
@@ -225,78 +230,51 @@ class PubSub(PubSubMixin):
         if jid_request.bare() != jid.bare():
             return error_response(element, jid, ErrorType.INVALID_JID)
 
-        target_node = next((n["node"] for n in self._nodes if n["node"] == node), None)
-        if target_node is None:
+        if self._node(node) is None:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
-        current_state_item = next(
-            (
-                s
-                for s in self._subscribers
-                if s["jid"] == jid_request.bare() and s["node"] == target_node
-            ),
-            None,
-        )
-
-        if current_state_item:
-            if current_state_item["subscription"] in [
-                Subscription.SUBSCRIBED.value,
-                Subscription.UNCONFIGURED.value,
-            ]:
-                iq_res, pubsub = success_response(element)
-                ET.SubElement(
-                    pubsub,
-                    "subscription",
-                    attrib={
-                        "node": target_node,
-                        "jid": jid_request.bare(),
-                        "subid": current_state_item["subid"],
-                        "subscription": Subscription.SUBSCRIBED.value,
-                    },
-                )
-                return ET.tostring(iq_res)
-
-            elif current_state_item["subscription"] == Subscription.PENDING.value:
+        current = self._subscription(node, jid_request)
+        if current is not None:
+            if current["subscription"] == Subscription.PENDING.value:
                 return error_response(element, jid, ErrorType.PENDING_SUBSCRIPTION)
-
-        new_subid = str(uuid4())
-
-        new_item: Subscriber = {
-            "node": target_node,
-            "jid": jid_request.bare(),
-            "subid": new_subid,
-            "subscription": Subscription.SUBSCRIBED.value,
-            "affiliation": Affiliation.MEMBER,
-        }
-
-        subscriber_item = await self._insert_pubsub_sub_database(new_item)
-        if subscriber_item:
-            await self._insert_pubsub_sub_memory(subscriber_item)
+            subid = current["subid"]
+        else:
+            new_item: Subscriber = {
+                "node": node,
+                "jid": jid_request.bare(),
+                "subid": str(uuid4()),
+                "subscription": Subscription.SUBSCRIBED.value,
+                "affiliation": Affiliation.MEMBER,
+            }
+            stored = await self._insert_pubsub_sub_database(new_item)
+            await self._insert_pubsub_sub_memory(stored or new_item)
+            subid = new_item["subid"]
 
         iq_res, pubsub = success_response(element)
         ET.SubElement(
             pubsub,
-            "subscription",
+            f"{{{PUBSUB_NS}}}subscription",
             attrib={
-                "node": target_node,
+                "node": node,
                 "jid": jid_request.bare(),
-                "subid": new_subid,
-                "subscription": "subscribed",
+                "subid": subid,
+                "subscription": Subscription.SUBSCRIBED.value,
             },
         )
         return ET.tostring(iq_res)
 
     async def unsubscribe(self, element: ET.Element, jid: JID):
         """
-        Unsubscribe to a specific node
+        Unsubscribe from a node
         """
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        unsubscribe = pubsub.find("{http://jabber.org/protocol/pubsub}unsubscribe")
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        unsubscribe = pubsub.find(f"{{{PUBSUB_NS}}}unsubscribe")
         node = unsubscribe.attrib.get("node")
         jid_request = unsubscribe.attrib.get("jid")
+        subid = unsubscribe.attrib.get("subid")
 
         if node is None:
-            return error_response(element, jid, ErrorType.NOT_ACCEPTABLE)
+            return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
         if jid_request is None:
             return error_response(element, jid, ErrorType.INVALID_JID)
@@ -305,62 +283,66 @@ class PubSub(PubSubMixin):
         if jid_request.bare() != jid.bare():
             return error_response(element, jid, ErrorType.INVALID_JID)
 
-        target_node = next((n["node"] for n in self._nodes if n["node"] == node), None)
-        if not target_node:
+        if self._node(node) is None:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
-        current_subscription = next(
-            (s for s in self._subscribers if s["jid"] == jid_request.bare()), None
-        )
-
-        if current_subscription is None:
+        current = self._subscription(node, jid_request)
+        if current is None:
             return error_response(element, jid, ErrorType.NOT_SUBSCRIBED)
+        if subid is not None and subid != current["subid"]:
+            return error_response(element, jid, ErrorType.INVALID_SUBID)
 
-        else:
-            sub_item = await self._delete_pubsub_sub_memory(
-                current_subscription["subid"]
-            )
-            if sub_item:
-                await self._delete_pubsub_sub_database(sub_item)
+        sub_item = await self._delete_pubsub_sub_memory(node, jid_request)
+        if sub_item:
+            await self._delete_pubsub_sub_database(sub_item)
 
-        iq_res, pubsub = success_response(element)
-        ET.SubElement(
-            pubsub,
-            "subscription",
-            attrib={
-                "node": target_node,
-                "jid": jid_request.bare(),
-                "subscription": "none",
-            },
-        )
-
+        iq_res, pubsub_res = success_response(element)
+        iq_res.remove(pubsub_res)
         return ET.tostring(iq_res)
 
     async def retrieve_subscriptions(self, element: ET.Element, jid: JID):
-        pubsub = element.find("{http://jabber.org/protocol/pubsub#owner}pubsub")
-        subscriptions = pubsub.find(
-            "{http://jabber.org/protocol/pubsub#owner}subscriptions"
-        )
-        target_node = subscriptions.attrib.get("node", None)
-
-        # subscriptions = await self._get_pubsub_sub_memory(jid, target_node)
-
-        iq_res, pubsub = success_response(element)
-        subscriptions_res = ET.SubElement(
-            pubsub, "{http://jabber.org/protocol/pubsub}subscriptions"
-        )
-
-        for sub in subscriptions:
-            ET.SubElement(
-                subscriptions_res,
-                "{http://jabber.org/protocol/pubsub}subscription",
-                attrib={
-                    # "node": sub[0],
-                    "jid": jid.bare(),
-                    "subscription": sub[1],
-                    "subid": sub[2],
-                },
+        """
+        <pubsub><subscriptions/></pubsub>: the requester's own subscriptions (optionally
+        for one node). <pubsub#owner><subscriptions node/></pubsub#owner>: all the
+        subscriptions of a node, only for its owner.
+        """
+        owner_query = element.find(f"{{{PUBSUB_OWNER_NS}}}pubsub")
+        if owner_query is not None:
+            subscriptions = owner_query.find(f"{{{PUBSUB_OWNER_NS}}}subscriptions")
+            node = subscriptions.attrib.get("node")
+            if node is None:
+                return error_response(element, jid, ErrorType.NODEID_REQUIRED)
+            match_node = self._node(node)
+            if match_node is None:
+                return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
+            if match_node["owner"] != jid.bare():
+                return error_response(element, jid, ErrorType.FORBIDDEN)
+            selected = [s for s in self._subscribers if s["node"] == node]
+            ns = PUBSUB_OWNER_NS
+        else:
+            subscriptions = element.find(f"{{{PUBSUB_NS}}}pubsub").find(
+                f"{{{PUBSUB_NS}}}subscriptions"
             )
+            node = subscriptions.attrib.get("node")
+            selected = [
+                s
+                for s in self._subscribers
+                if s["jid"] == jid.bare() and (node is None or s["node"] == node)
+            ]
+            ns = PUBSUB_NS
+
+        iq_res, pubsub = success_response(element, owner=ns == PUBSUB_OWNER_NS)
+        attrib = {"node": node} if node and ns == PUBSUB_OWNER_NS else {}
+        subscriptions_res = ET.SubElement(pubsub, f"{{{ns}}}subscriptions", attrib)
+        for sub in selected:
+            attrib = {
+                "jid": sub["jid"],
+                "subscription": sub["subscription"],
+                "subid": sub["subid"],
+            }
+            if ns == PUBSUB_NS:
+                attrib["node"] = sub["node"]
+            ET.SubElement(subscriptions_res, f"{{{ns}}}subscription", attrib=attrib)
 
         return ET.tostring(iq_res)
 
@@ -368,168 +350,115 @@ class PubSub(PubSubMixin):
         pass
 
     async def purge(self, element: ET.Element, jid: JID):
-        pubsub = element.find("{http://jabber.org/protocol/pubsub#owner}pubsub")
-        purge = pubsub.find("{http://jabber.org/protocol/pubsub#owner}purge")
+        """Deletes all the items of a node. ONLY the owner can purge it."""
+        pubsub = element.find(f"{{{PUBSUB_OWNER_NS}}}pubsub")
+        purge = pubsub.find(f"{{{PUBSUB_OWNER_NS}}}purge")
         node = purge.attrib.get("node")
 
         if node is None:
             return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
-        target_node = [n for n in self._nodes if n[NodeAttrib.NODE.value] == node]
-        if len(target_node) == 0:
+        target_node = self._node(node)
+        if target_node is None:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
-        target_node = target_node.pop()
-        if target_node[NodeAttrib.OWNER.value] != jid.user:
+        if target_node["owner"] != jid.bare():
             return error_response(element, jid, ErrorType.FORBIDDEN)
 
-        async with await DB.connection_async() as con:
-            query = delete(Model.PubsubItems).where(Model.PubsubItems.c.node == node)
-            await con.execute(query)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+        await self._purge_pubsub_items_database(node)
+        await self._purge_pubsub_items_memory(node)
 
-        iq_res, _ = success_response(element, True)
+        iq_res, pubsub_res = success_response(element, True)
+        iq_res.remove(pubsub_res)
         return ET.tostring(iq_res)
 
     async def retract(self, element: ET.Element, jid: JID):
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        retract = pubsub.find("{http://jabber.org/protocol/pubsub}retract")
+        """Deletes an item from a node and notifies the subscribers."""
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        retract = pubsub.find(f"{{{PUBSUB_NS}}}retract")
         node = retract.attrib.get("node")
-        item = retract.find("{http://jabber.org/protocol/pubsub}item")
+        item = retract.find(f"{{{PUBSUB_NS}}}item")
         item_id = item.attrib.get("id") if item is not None else None
 
         if node is None:
             return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
-        if item is None or item_id is None:
+        if item_id is None:
             return error_response(element, jid, ErrorType.ITEM_REQUIRED)
 
-        target_node = [n for n in self._nodes if n[NodeAttrib.NODE.value] == node]
-        if len(target_node) == 0:
+        target_node = self._node(node)
+        if target_node is None:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
-        target_node = target_node.pop()
 
-        current_sub = any(
-            s
-            for s in self._subscribers
-            if s[SubscribersAttrib.JID.value] == jid.user
-            and s[SubscribersAttrib.AFFILIATION.value] == Affiliation.PUBLISHER
-        )
-
-        if jid.user != target_node[NodeAttrib.OWNER.value] and not current_sub:
+        if not self._can_publish(target_node, jid):
             return error_response(element, jid, ErrorType.FORBIDDEN)
 
-        async with await DB.connection_async() as con:
-            query = delete(Model.PubsubItems).where(
-                and_(
-                    Model.PubsubItems.c.item_id == item_id,
-                    Model.PubsubItems.c.node == node,
-                )
-            )
-            await con.execute(query)
-            if not AppConfig.app_config.database_in_memory:
-                await con.commit()
+        removed = await self._delete_pubsub_item_memory(node, item_id)
+        if removed is None:
+            return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
+        await self._delete_pubsub_item_database(removed)
 
-        iq_res, pubsub_iq = success_response(element)
+        await self.send_notification(removed, retract=True)
 
-        self.send_notification(
-            node=target_node[NodeAttrib.NODE.value],
-            retract=True,
-            item_id=item_id,
-            payload=None,
-        )
-
-        iq_res.remove(pubsub_iq)
+        iq_res, pubsub_res = success_response(element)
+        iq_res.remove(pubsub_res)
         return ET.tostring(iq_res)
 
     async def publish(self, element: ET.Element, jid: JID):
-        pubsub = element.find("{http://jabber.org/protocol/pubsub}pubsub")
-        publish = pubsub.find("{http://jabber.org/protocol/pubsub}publish")
-        item = publish.find("{http://jabber.org/protocol/pubsub}item")
-
-        item_id, payload = None, None
-
-        if item is not None:
-            item_id = item.attrib.get("id", None)
-            if len(item) > 0:
-                payload = item[0]
+        pubsub = element.find(f"{{{PUBSUB_NS}}}pubsub")
+        publish = pubsub.find(f"{{{PUBSUB_NS}}}publish")
+        item = publish.find(f"{{{PUBSUB_NS}}}item")
 
         node = publish.attrib.get("node", None)
         if node is None:
             return error_response(element, jid, ErrorType.NODEID_REQUIRED)
 
-        target_node = next((n for n in self._nodes if n["node"] == node), None)
+        if item is None:
+            return error_response(element, jid, ErrorType.ITEM_REQUIRED)
+        if len(item) == 0:
+            # A child element without children is still a payload: never rely on
+            # the truth value of an Element (it is False when it has no children).
+            return error_response(element, jid, ErrorType.PAYLOAD_REQUIRED)
+        payload = item[0]
+        item_id = item.attrib.get("id") or str(uuid4())
+
+        target_node = self._node(node)
         if target_node is None:
             return error_response(element, jid, ErrorType.ITEM_NOT_FOUND)
 
-        current_sub = next(
-            (
-                s
-                for s in self._subscribers
-                if s["node"] == node and s["jid"] == jid.bare()
-            ),
-            None,
-        )
+        if not self._can_publish(target_node, jid):
+            return error_response(element, jid, ErrorType.FORBIDDEN)
 
-        if current_sub is None or current_sub["affiliation"] != Affiliation.PUBLISHER:
-            if target_node["owner"] != jid.bare():
-                return error_response(element, jid, ErrorType.FORBIDDEN)
+        new_item: NodeItem = {
+            "node": node,
+            "publisher": jid.bare(),
+            "item_id": item_id,
+            "payload": ET.tostring(payload, encoding="unicode"),
+        }
 
-        if payload is not None:
-            if item_id is not None:
-                previous_item = next(
-                    (i for i in self._node_items[node] if i["item_id"] == item_id), None
-                )
-                if previous_item:
-                    previous_item["publisher"] = jid.bare()
-                    if payload:
-                        previous_item["payload"] = ET.tostring(payload)
-
-                    new_item = await self._update_pubsub_item_memory(previous_item)
-                    if new_item:
-                        await self._insert_pubsub_item_database(new_item)
-
-                else:
-                    new_item: NodeItem = {
-                        "node": target_node["node"],
-                        "publisher": jid.bare(),
-                        "item_id": item_id,
-                        "payload": ET.tostring(payload),
-                    }
-                    res_item = await self._insert_pubsub_item_database(new_item)
-                    if res_item:
-                        await self._insert_pubsub_item_database(res_item)
-
-            else:
-                new_item_id = str(uuid4())
-
-                new_item: NodeItem = {
-                    "node": target_node["node"],
-                    "publisher": jid.bare(),
-                    "item_id": new_item_id,
-                    "payload": ET.tostring(payload),
-                }
-                res_item = await self._insert_pubsub_item_database(new_item)
-                if res_item:
-                    await self._insert_pubsub_item_memory(res_item)
+        if await self._update_pubsub_item_memory(new_item):
+            await self._update_pubsub_item_database(new_item)
+        else:
+            await self._insert_pubsub_item_memory(new_item)
+            await self._insert_pubsub_item_database(new_item)
 
         await self.send_notification(new_item)
 
         iq_res, pubsub = success_response(element)
-        publish = ET.SubElement(pubsub, "publish", attrib={"node": node})
-        if item_id:
-            ET.SubElement(publish, "item", attrib={"id": item_id})
+        publish = ET.SubElement(
+            pubsub, f"{{{PUBSUB_NS}}}publish", attrib={"node": node}
+        )
+        ET.SubElement(publish, f"{{{PUBSUB_NS}}}item", attrib={"id": item_id})
         return ET.tostring(iq_res)
 
     async def send_notification(self, item: NodeItem, retract: bool = False):
+        """Sends the item (or its retraction) to the online subscribers of the node."""
         async with self._lock:
-            receivers_bare_jid = [
-                receiver
+            receivers = [
+                receiver["jid"]
                 for receiver in self._subscribers
                 if receiver["node"] == item["node"]
-                and receiver["affiliation"]
-                in [Affiliation.MEMBER, Affiliation.PUBLISHER, Affiliation.OWNER]
+                and receiver["subscription"] == Subscription.SUBSCRIBED.value
             ]
 
         event = ET.Element(
@@ -538,19 +467,18 @@ class PubSub(PubSubMixin):
         items = ET.SubElement(event, "items", attrib={"node": item["node"]})
 
         if retract:
-            retract = ET.SubElement(items, "retract")
-            retract.attrib["id"] = item["item_id"]
-
+            ET.SubElement(items, "retract", attrib={"id": item["item_id"]})
         else:
-            item_notification = ET.SubElement(items, "item")
-            item_notification.attrib["id"] = item["item_id"]
+            item_notification = ET.SubElement(
+                items, "item", attrib={"id": item["item_id"]}
+            )
             if item["payload"] is not None:
                 item_notification.append(ET.fromstring(item["payload"]))
 
-        for receiver in receivers_bare_jid:
-            for client in await self._connections.get_transport(JID(receiver["jid"])):
+        for receiver in receivers:
+            for client in await self._connections.get_transport_online(JID(receiver)):
                 message = Message(
-                    mto=client.jid.bare(),
+                    mto=str(client.jid),
                     mfrom=self._pubsub_metadata["jid"],
                     id=str(uuid4()),
                     mtype=None,
