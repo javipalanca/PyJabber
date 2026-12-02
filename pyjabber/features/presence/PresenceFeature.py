@@ -6,9 +6,9 @@ from xml.etree.ElementTree import Element
 
 import loguru
 
-from pyjabber import AppConfig
 from pyjabber.features.presence.Enums import PresenceShow, PresenceType
 from pyjabber.features.presence.PresenceMixin import PresenceMixin
+from pyjabber.features.presence.PresenceRemoteMixin import PresenceRemoteMixin
 from pyjabber.features.presence.Wrappers import (
     PIMType,
     PresenceInternalMessage,
@@ -20,11 +20,12 @@ from pyjabber.queues.NewConnection import NewConnectionWrapper
 from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.stanzas.IQ import IQ
 from pyjabber.stream.JID import JID
+from pyjabber.stream.server.routing import is_local, route_remote
 from pyjabber.utils.Singleton import singleton
 
 
 @singleton
-class Presence(PresenceMixin):
+class Presence(PresenceMixin, PresenceRemoteMixin):
     _online_status: dict[str, dict[str, ResourcePresence]] = {}
     _pending: dict[JID, list[str]] = {}
 
@@ -138,14 +139,17 @@ class Presence(PresenceMixin):
                     },
                 )
             )
-            clients = await self._connections.get_transport_online(
-                JID(to_attrib.bare())
-            )
-            for client in clients:
-                client.transport.write(petition)
-            if not clients:
-                # Delivered when the contact sends its initial presence.
-                await self._store_pending_presence(JID(to_attrib.bare()), petition)
+            if not is_local(to_attrib.domain):
+                await route_remote(petition)
+            else:
+                clients = await self._connections.get_transport_online(
+                    JID(to_attrib.bare())
+                )
+                for client in clients:
+                    client.transport.write(petition)
+                if not clients:
+                    # Delivered when the contact sends its initial presence.
+                    await self._store_pending_presence(JID(to_attrib.bare()), petition)
 
         res = IQ(id_=element.attrib.get("id"), type_=IQ.TYPE.SET, to=jid.bare())
         query = ET.SubElement(res, "{jabber:iq:roster}query")
@@ -156,6 +160,8 @@ class Presence(PresenceMixin):
 
     async def _handle_subscribed(self, jid: JID, element: ET.Element):
         to_attrib = JID(element.attrib["to"]).bare()
+        if not is_local(to_attrib):
+            return await self._handle_subscribed_remote(jid, to_attrib, element)
 
         roster_push_sender: Union[None, ET.Element] = None
         roster_push_receiver: Union[None, ET.Element] = None
@@ -258,6 +264,11 @@ class Presence(PresenceMixin):
 
     async def _handle_unsubscribe(self, jid: JID, element: ET.Element):
         to_attrib = JID(element.attrib["to"]).bare()
+        if not is_local(to_attrib):
+            # The roster of the contact is kept by its server
+            await self._update_own_item(jid, to_attrib, {"both": "from", "to": "none"})
+            await self._forward_subscription(jid, to_attrib, element, "unsubscribe")
+            return None
 
         roster_push_sender: Union[None, ET.Element] = None
         roster_push_receiver: Union[None, ET.Element] = None
@@ -414,8 +425,9 @@ class Presence(PresenceMixin):
                 },
             )
         )
-        if JID(to).domain not in AppConfig.app_config.domains:
-            return  # TODO: reroute presences to remote servers (S2S)
+        if not is_local(to):
+            await route_remote(presence)
+            return
         for client in await self._connections.get_transport_online(JID(to)):
             client.transport.write(presence)
 
@@ -510,34 +522,54 @@ class Presence(PresenceMixin):
         if str(jid) != element.attrib.get("from", None):
             element.attrib["from"] = str(jid)
 
-        if to.domain in AppConfig.app_config.domains:
+        if is_local(to.domain):
             for client in await self._connections.get_transport_online(JID(to.bare())):
                 client.transport.write(ET.tostring(element))
         else:
-            pass  # TODO: manage remote server foreword
+            await route_remote(element)
 
-    async def _handle_unavailable(self, jid: JID, element: ET.Element):
-        roster = await self._roster.roster_by_jid(jid)
-        for item in roster:
-            to = ET.fromstring(item).attrib.get("jid", None)
-            if not to:
-                continue
+    async def _update_own_item(
+        self, jid: JID, contact: str, transitions: dict, drop_ask: bool = False
+    ) -> Union[ET.Element, None]:
+        """
+        Changes the subscription of ``contact`` in the roster of ``jid`` following
+        ``transitions`` (current -> new) and pushes the item to the resources of
+        ``jid`` (RFC 6121 §2.1.6). Returns the new item, None if nothing changed.
+        """
+        contact_id, item = await self._roster.search_and_create_contact(
+            JID(jid.bare()), contact
+        )
+        subscription = item.attrib.get("subscription", "none")
+        new_item = item.__copy__()
+        changed = False
+        if subscription in transitions:
+            new_item.attrib["subscription"] = transitions[subscription]
+            changed = True
+        if drop_ask and "ask" in new_item.attrib:
+            new_item.attrib.pop("ask")
+            changed = True
+        if not changed:
+            return None
 
-            to = JID(to)
-            if to.domain in AppConfig.app_config.domains:
-                for client in await self._connections.get_transport_online(
-                    JID(to.bare())
-                ):
-                    presence = ET.tostring(
-                        ET.Element(
-                            "presence",
-                            attrib={
-                                "from": str(jid),
-                                "to": str(client.jid),
-                                "type": PresenceType.UNAVAILABLE.value,
-                            },
-                        )
-                    )
-                    client.transport.write(presence)
-            else:
-                pass  # TODO: manage remote server foreword
+        await self._roster.update_contact(JID(jid.bare()), contact_id, new_item)
+        await self._roster._roster_push(JID(jid.bare()), new_item)
+        return new_item
+
+    async def _handle_subscribed_remote(self, jid: JID, to: str, element: ET.Element):
+        """
+        A local user approves the subscription request of a remote one
+        (RFC 6121 §3.1.5): the approval and the presence of each available
+        resource of the local user go to the remote server.
+        """
+        await self._update_own_item(jid, to, {"none": "from", "to": "both"})
+        await self._forward_subscription(jid, to, element, "subscribed")
+
+        for resource, presence in (await self._available_resources(jid)).items():
+            await route_remote(
+                self._presence_stanza(
+                    JID(user=jid.user, domain=jid.domain, resource=resource),
+                    JID(to),
+                    presence,
+                )
+            )
+        return None

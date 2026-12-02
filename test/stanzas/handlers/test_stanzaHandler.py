@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyjabber.queues.PendingMessage import PendingMessageWrapper
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError, StanzaHandler
 from pyjabber.stream.JID import JID
 
@@ -24,12 +23,17 @@ def handler():
         patch(f"{MODULE}.PluginManager") as plugin_manager,
         patch(f"{MODULE}.Presence", return_value=AsyncMock()),
         patch(f"{MODULE}.get_queue", side_effect=lambda _: asyncio.Queue()),
+        patch(f"{MODULE}.route_remote", new_callable=AsyncMock) as route_remote,
+        patch("pyjabber.stream.server.routing.AppConfig", mock_config),
     ):
         mock_config.app_config.domains = ["localhost"]
+        mock_config.app_config.host = "localhost"
+        mock_config.app_config.items = {"pubsub.$": {}}
         mock_config.app_config.message_persistence = True
         plugin_manager.return_value.feed = AsyncMock(return_value=None)
         h = StanzaHandler(transport)
         h._connections.get_jid.return_value = SENDER
+        h.route_remote = route_remote
         yield h
 
 
@@ -109,34 +113,27 @@ async def test_message_without_to_goes_to_the_own_account(handler):
     assert jid == JID("user@localhost")
 
 
-async def test_message_to_a_remote_server_with_an_open_connection(handler):
+async def test_message_to_a_remote_server_is_routed_through_s2s(handler):
     await handler.start()
-    remote = MagicMock()
-    handler._connections.get_server_transport_host.return_value = remote
-    await handler.handle_msg(
-        stanza(
-            "<message xmlns='jabber:client' to='friend@remote.org'><body>hi</body>"
-            "<x xmlns='jabber:x:data'/></message>"
-        )
+    element = stanza(
+        "<message xmlns='jabber:client' to='friend@remote.org' from='x@y'>"
+        "<body>hi</body></message>"
     )
-    sent = ET.fromstring(remote.write.call_args.args[0])
-    assert [e.tag for e in sent.iter()] == [
-        "{jabber:server}message",
-        "{jabber:server}body",
-        "{jabber:x:data}x",
-    ]
-    assert handler._message_queue.empty()
+    await handler.handle_msg(element)
+    handler.route_remote.assert_awaited_once_with(element)
+    assert element.attrib["from"] == str(SENDER)  # stamped before leaving
 
 
-async def test_message_to_a_remote_server_waits_for_the_connection(handler):
+async def test_iq_to_a_remote_entity_is_routed_through_s2s(handler):
     await handler.start()
-    handler._connections.get_server_transport_host.return_value = None
-    await handler.handle_msg(
-        stanza("<message xmlns='jabber:client' to='friend@remote.org'/>")
+    element = stanza(
+        "<iq xmlns='jabber:client' type='get' id='1' to='remote.org'>"
+        "<ping xmlns='urn:xmpp:ping'/></iq>"
     )
-    pending: PendingMessageWrapper = handler._message_queue.get_nowait()
-    assert pending.jid == JID("friend@remote.org")
-    assert pending.external_host == "remote.org"
+    await handler.handle_iq(element)
+    handler.route_remote.assert_awaited_once_with(element)
+    assert element.attrib["from"] == str(SENDER)
+    handler._pluginManager.feed.assert_not_awaited()
 
 
 async def test_presence_answer_is_written(handler):

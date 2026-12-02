@@ -15,7 +15,7 @@ class PendingMessageWrapper:
     an open connection.
     """
 
-    jid: JID
+    jid: Optional[JID]  # None for the stanzas to remote servers
     payload: bytes
     external_host: Optional[str] = None
 

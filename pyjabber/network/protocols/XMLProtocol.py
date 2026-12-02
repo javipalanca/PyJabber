@@ -11,14 +11,11 @@ from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.features.presence.Wrappers import PIMType, PresenceInternalMessage
 from pyjabber.network.ConnectionManager import ConnectionManager
 from pyjabber.network.parsers.XMLParser import NotWellFormedStream, XMLParser
+from pyjabber.network.parsers.XMLParserServerIncoming import XMLParserServerIncoming
 from pyjabber.network.StreamAlivenessMonitor import StreamAlivenessMonitor
 from pyjabber.network.utils.TransportProxy import TransportProxy
 from pyjabber.stanzas.error import StanzaError as SE
-from pyjabber.stream.handlers.ServerStanzaHandler import ServerStanzaHandler
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError
-from pyjabber.stream.negotiators.ServerIncomingStreamNegotiator import (
-    ServerIncomingStreamNegotiator,
-)
 
 
 class XMLProtocol(asyncio.Protocol):
@@ -111,12 +108,7 @@ class XMLProtocol(asyncio.Protocol):
 
         if self._server_incoming:
             self._xml_parser.setContentHandler(
-                XMLParser(
-                    self._transport,
-                    self,
-                    stream_negotiator=ServerIncomingStreamNegotiator,
-                    stanza_handler=ServerStanzaHandler,
-                )
+                XMLParserServerIncoming(self._transport, self)
             )
 
             asyncio.create_task(
@@ -146,23 +138,22 @@ class XMLProtocol(asyncio.Protocol):
         self._transport = None
         self._xml_parser.getContentHandler().cancel_queue_bridge()
         self._xml_parser = None
-        self._timeout_monitor.cancel()
+        if self._timeout_monitor:
+            self._timeout_monitor.cancel()
 
         if self._server_incoming:
-            task_host = asyncio.create_task(
-                self._connection_manager.get_host(self._peer)
+            # Only the remote server knows when its users go offline: it sends
+            # their unavailable presences, a closed stream says nothing about them.
+            task = asyncio.create_task(
+                self._connection_manager.close_server_incoming(self._peer)
             )
-            self._task_set.add(
-                asyncio.create_task(
-                    self._connection_manager.close_server_incoming(self._peer)
-                )
-            )
-            self._task_set.add(task_host)
-            task_host.add_done_callback(self._presence_connection_closed_host_callback)
+            self._task_set.add(task)
+            task.add_done_callback(self._task_set.discard)
 
         else:
             task_jid = asyncio.create_task(self._connection_manager.get_jid(self._peer))
             self._task_set.add(task_jid)
+            task_jid.add_done_callback(self._task_set.discard)
             task_jid.add_done_callback(self._presence_connection_closed_jid_callback)
 
         super().connection_lost(None)
@@ -213,11 +204,6 @@ class XMLProtocol(asyncio.Protocol):
         if not self._transport.is_closing():
             self._transport.write("<connection-timeout/>".encode())
             self._transport.close()
-
-    def _presence_connection_closed_host_callback(self, task):
-        host = task.result()
-        msg = PresenceInternalMessage(type=PIMType.SERVER, value=host)
-        self._presence_manager.put_nowait(msg)
 
     def _presence_connection_closed_jid_callback(self, task):
         jid = task.result()

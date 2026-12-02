@@ -21,3 +21,4 @@ PresenceShowWeights = {
 class PresenceType(Enum):
     AVAILABLE = "available"
     UNAVAILABLE = "unavailable"
+    PROBE = "probe"

@@ -21,11 +21,10 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Test dependencies
-        run: uv pip install --system tox tox-uv
-
+      # The system Python of the runner is externally managed (PEP 668): tox runs
+      # as a uv tool instead of being installed into it.
       - name: Run Tox
-        run: tox
+        run: uvx --with tox-uv tox
 
   test:
     runs-on: ${{ matrix.os }}

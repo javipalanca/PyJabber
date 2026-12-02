@@ -125,6 +125,16 @@ config_defaults = load_config()
     "--cert_path", type=str, default=None, help="Path to the certificate files"
 )
 @click.option(
+    "--s2s_trusted_ca",
+    "s2s_trusted_cas",
+    type=click.Path(exists=True, dir_okay=False),
+    multiple=True,
+    help=(
+        "CA file (PEM) trusted to authenticate remote servers, besides the system "
+        "CAs. Repeat it for several CAs"
+    ),
+)
+@click.option(
     "-v",
     "--verbose",
     count=True,
@@ -144,6 +154,7 @@ def main(
     database_in_memory,
     message_persistence,
     cert_path,
+    s2s_trusted_cas,
     verbose,
     log_path,
     debug,
@@ -195,6 +206,7 @@ def main(
         database_purge=database_purge,
         database_in_memory=database_in_memory,
         cert_path=cert_path,
+        s2s_trusted_cas=list(s2s_trusted_cas),
         message_persistence=message_persistence,
         verbose=verbosity == "TRACE",
         plugins=config_defaults["modules"],

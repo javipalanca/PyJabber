@@ -23,6 +23,9 @@ class Client(NamedTuple):
 class Server(NamedTuple):
     host: Optional[str]
     transport: Optional[Transport]
+    # Outgoing connections: stream negotiated (TLS + SASL), stanzas can be sent.
+    # Incoming connections: the remote server authenticated (SASL EXTERNAL).
+    ready: bool = False
 
 
 class ConnectionManager:
@@ -211,18 +214,29 @@ class ConnectionManager:
             if peer not in self._remoteList:
                 self._remoteList[peer] = Server(host, transport)
 
-    async def close_server(self, peer: Peer) -> None:
-        """Closes a connection by sending a '</stream:stream> message' and
-        deletes it from the remote list
+    async def close_server(self, peer: Peer) -> Optional[Server]:
+        """Closes an outgoing server connection by sending a '</stream:stream>'
+        message, and deletes it from the remote list.
+
+        Returns the removed connection (None if it was already closed).
         """
         async with self._lock:
-            try:
-                client = self._remoteList.pop(peer)
-                client.transport.write("</stream:stream>".encode())
-                if client.host:
-                    self._orphan_hosts[peer] = client.host
-            except KeyError:
-                logger.error(f"{peer} not present in the remote list")
+            server = self._remoteList.pop(peer, None)
+            if server is None:
+                logger.debug(f"{peer} not present in the remote list")
+                return None
+            if server.host:
+                self._orphan_hosts[peer] = server.host
+
+        self._close_transport(server.transport)
+        return server
+
+    @staticmethod
+    def _close_transport(transport) -> None:
+        if transport is None or transport.is_closing():
+            return
+        transport.write("</stream:stream>".encode())
+        transport.close()
 
     async def get_host(self, peer: Peer) -> Union[str, None]:
         async with self._lock:
@@ -267,10 +281,29 @@ class ConnectionManager:
             return server.transport if server else None
 
     async def get_server_transport_host(self, host: str) -> Union[Transport, None]:
+        """Transport of the negotiated outgoing connection to ``host``, if any."""
         async with self._lock:
             return next(
-                (s.transport for s in self._remoteList.values() if s.host == host), None
+                (
+                    s.transport
+                    for s in self._remoteList.values()
+                    if s.host == host and s.ready
+                ),
+                None,
             )
+
+    async def has_server_connection(self, host: str) -> bool:
+        """Whether there is an outgoing connection to ``host`` (negotiated or not)."""
+        async with self._lock:
+            return any(s.host == host for s in self._remoteList.values())
+
+    async def set_server_ready(self, peer: Peer) -> None:
+        """The outgoing stream with ``peer`` is negotiated: stanzas can be sent."""
+        async with self._lock:
+            try:
+                self._remoteList[peer] = self._remoteList[peer]._replace(ready=True)
+            except KeyError:
+                raise KeyError(f"Unable to find {peer} during server stream setup")
 
     async def update_transport_server(self, new_transport: Transport, peer: Peer):
         async with self._lock:
@@ -316,16 +349,46 @@ class ConnectionManager:
             if peer not in self._remoteIncomingList:
                 self._remoteIncomingList[peer] = Server(host, transport)
 
-    async def close_server_incoming(self, peer: Peer) -> None:
-        """Closes a connection by sending a '</stream:stream> message' and
-        deletes it from the remote incoming list
+    async def close_server_incoming(self, peer: Peer) -> Optional[Server]:
+        """Closes an incoming server connection by sending a '</stream:stream>'
+        message, and deletes it from the remote incoming list.
+
+        Returns the removed connection (None if it was already closed).
         """
         async with self._lock:
+            server = self._remoteIncomingList.pop(peer, None)
+            if server is None:
+                logger.debug(f"{peer} not present in the remote incoming list")
+                return None
+            if server.host:
+                self._orphan_hosts[peer] = server.host
+
+        self._close_transport(server.transport)
+        return server
+
+    async def update_transport_server_incoming(
+        self, new_transport: Union[Transport, TransportProxy], peer: Peer
+    ) -> None:
+        async with self._lock:
             try:
-                client = self._remoteIncomingList.pop(peer)
-                client.transport.write("</stream:stream>".encode())
-                if client.host:
-                    self._orphan_hosts[peer] = client.host
-                client.transport.close()
+                self._remoteIncomingList[peer] = self._remoteIncomingList[
+                    peer
+                ]._replace(transport=new_transport)
             except KeyError:
-                logger.error(f"{peer} not present in the remote incoming list")
+                logger.warning(f"Unable to find incoming server {peer}")
+
+    async def set_host_server_incoming(self, peer: Peer, host: str) -> None:
+        """The remote server of an incoming connection proved to be ``host``."""
+        async with self._lock:
+            try:
+                self._remoteIncomingList[peer] = self._remoteIncomingList[
+                    peer
+                ]._replace(host=host, ready=True)
+            except KeyError:
+                raise KeyError(f"Unable to find {peer} during host update")
+
+    async def get_server_incoming_host(self, peer: Peer) -> Union[str, None]:
+        """Authenticated domain of the remote server of an incoming connection."""
+        async with self._lock:
+            server = self._remoteIncomingList.get(peer)
+            return server.host if server and server.ready else None

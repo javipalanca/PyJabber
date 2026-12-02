@@ -1,6 +1,7 @@
 from xml.etree import ElementTree as ET
 
 from pyjabber import AppConfig
+from pyjabber.utils import ClarkNotation as CN
 
 """
 <stanza-kind from='intended-recipient' to='sender' type='error'>
@@ -151,3 +152,35 @@ def service_unavaliable():  # pragma: no cover
     return (
         f"<error type='cancel'><service-unavailable xmlns='{XMLNS}'/></error>".encode()
     )
+
+
+def stream_error(condition: str) -> bytes:
+    """
+    Stream error (RFC 6120 §4.9) followed by the closing of the stream
+    """
+    return (
+        f"<stream:error><{condition} xmlns='{STREAMS_NS}'/></stream:error>"
+        "</stream:stream>"
+    ).encode()
+
+
+def error_stanza(
+    stanza: ET.Element, error_type: str, condition: str, namespace: str
+) -> ET.Element:
+    """
+    Error answer to ``stanza`` (RFC 6120 §8.3): the same stanza, from its recipient
+    to its sender, with type 'error' and an <error/> child. ``namespace`` is the
+    content namespace of the answer (jabber:client or jabber:server).
+    """
+    reply = ET.fromstring(ET.tostring(stanza))
+    CN.update_namespace(namespace, reply)
+
+    reply.attrib["to"] = stanza.attrib.get("from")
+    if "to" in stanza.attrib:
+        reply.attrib["from"] = stanza.attrib["to"]
+    else:
+        reply.attrib.pop("from", None)
+    reply.attrib["type"] = "error"
+    error = ET.SubElement(reply, f"{{{namespace}}}error", attrib={"type": error_type})
+    ET.SubElement(error, f"{{{XMLNS}}}{condition}")
+    return reply

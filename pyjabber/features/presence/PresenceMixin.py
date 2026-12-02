@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING, List, Tuple, Union
 
 from sqlalchemy import delete, insert, select
 
-from pyjabber import AppConfig
 from pyjabber.db.database import DB
 from pyjabber.db.model import Model
 from pyjabber.features.presence.Enums import (
@@ -13,6 +12,7 @@ from pyjabber.features.presence.Enums import (
 )
 from pyjabber.features.presence.Wrappers import JIDPresence, ResourcePresence
 from pyjabber.stream.JID import JID
+from pyjabber.stream.server.routing import is_local, route_remote
 
 if TYPE_CHECKING:
     from pyjabber.features.presence.PresenceFeature import Presence
@@ -199,6 +199,20 @@ class PresenceMixin(BaseClass):
             return
 
         for contact_jid in await self._contacts(jid, ("to", "both")):
+            if not is_local(contact_jid.domain):
+                # RFC 6121 §4.3.1: the remote server answers with the presence of
+                # each available resource of the contact.
+                await route_remote(
+                    ET.Element(
+                        "presence",
+                        attrib={
+                            "from": jid.bare(),
+                            "to": contact_jid.bare(),
+                            "type": PresenceType.PROBE.value,
+                        },
+                    )
+                )
+                continue
             available = await self._available_resources(contact_jid)
             for resource, presence in available.items():
                 sender = JID(
@@ -237,16 +251,19 @@ class PresenceMixin(BaseClass):
         return ET.tostring(element)
 
     async def _contacts(self, jid: JID, subscriptions: Tuple[str, ...]) -> List[JID]:
-        """Local contacts in the roster of ``jid`` with one of ``subscriptions``."""
+        """
+        Contacts (local and remote) in the roster of ``jid`` with one of
+        ``subscriptions``.
+        """
         contacts = []
         for raw_item in await self._roster.roster_by_jid(JID(jid.bare())):
             item = ET.fromstring(raw_item)
             if item.attrib.get("subscription") not in subscriptions:
                 continue
-            contact_jid = JID(item.attrib["jid"])
-            if contact_jid.domain in AppConfig.app_config.domains:
-                contacts.append(contact_jid)
-            # TODO: reroute presences to remote servers (S2S)
+            try:
+                contacts.append(JID(item.attrib["jid"]))
+            except ValueError:
+                continue  # roster item of a server or a service (no user)
         return contacts
 
     async def _available_resources(self, jid: JID) -> dict:
@@ -266,6 +283,13 @@ class PresenceMixin(BaseClass):
         resources of every contact subscribed to it (subscription "from" or "both").
         """
         for contact_jid in await self._contacts(jid, ("from", "both")):
+            if not is_local(contact_jid.domain):
+                # RFC 6121 §4.2.2/§4.5.2: to the bare JID, the remote server
+                # delivers it to the available resources of the contact.
+                await route_remote(
+                    self._presence_stanza(jid, JID(contact_jid.bare()), presence)
+                )
+                continue
             for client in await self._connections.get_transport_online(
                 JID(contact_jid.bare())
             ):

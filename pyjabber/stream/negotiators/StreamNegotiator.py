@@ -96,6 +96,9 @@ class StreamNegotiator:
         if element.tag == "{urn:ietf:params:xml:ns:xmpp-tls}starttls":
             self._transport.write(start_tls_proceed_response())
             self._transport.pause_reading()
+            # RFC 6120 §5.4.3.3: the stream ends with <proceed/>. The stack is cleared
+            # now: the new stream header can arrive while start_tls is completing.
+            self._parser.reset_stack()
 
             transport_proxy_is_used = isinstance(self._transport, TransportProxy)
 
@@ -126,7 +129,6 @@ class StreamNegotiator:
 
                 logger.debug(f"Done TLS for <{self._peer}>")
                 self._stage = Stage.SSL
-                self._parser.reset_stack()
                 self._transport.resume_reading()
                 return Signal.RESET
 

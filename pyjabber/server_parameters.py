@@ -1,6 +1,6 @@
 import os
 import socket
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from attrs import define
 
@@ -19,6 +19,15 @@ class Parameters:
     cert_path: str = None
     message_persistence: bool = True
     verbose: bool = False
+    # Addresses the client and server listeners are bound to. By default, the host
+    # name and the local IP of the machine.
+    bind_addresses: Optional[List[str]] = None
+    # Static routes to remote servers (S2S): domain -> (address, port). The domains
+    # not listed are reached on their own name, at the standard port 5269.
+    s2s_routes: Dict[str, Tuple[str, int]] = {}
+    # CA files (PEM) trusted, besides the system CAs, to authenticate remote
+    # servers (S2S). E.g. the ca_cert.pem of the other servers of a private network.
+    s2s_trusted_cas: List[str] = []
     plugins: List[str] = [
         "http://jabber.org/protocol/disco#info",
         "http://jabber.org/protocol/disco#items",

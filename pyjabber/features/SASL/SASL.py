@@ -112,6 +112,18 @@ class SASL:
             if not self._from_claim:
                 raise BadRequestException()
 
+            # XEP-0178 §3: an authorization identity, if any, must be the claim
+            authzid = (element.text or "").strip()
+            if authzid not in ("", "="):
+                try:
+                    authzid = base64.b64decode(authzid, validate=True).decode()
+                except (binascii.Error, UnicodeDecodeError):
+                    authzid = None
+                if authzid != self._from_claim:
+                    logger.error(f"Invalid authzid {authzid!r} from {self._peer}")
+                    self._transport.write(not_authorized_response())
+                    return
+
             cert = await self._connection_manager.get_connection_ssl_certificate(
                 self._peer
             )

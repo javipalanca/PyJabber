@@ -27,6 +27,31 @@ Development branch after 0.4.5 (0.4.6b1 was published from it):
 * ``--database_purge`` now purges the database.
 * SASL, ping, stream errors, S2S workers and connection manager fixes.
 * Test suite updated to the async code (Python 3.9-3.14).
+* Server-to-server federation (RFC 6120 §13): STARTTLS with certificate checks on both
+  ends and SASL EXTERNAL (XEP-0178) with the generated certificates. Messages, IQs
+  (ping, requests to full JIDs and their answers) and presences (subscriptions,
+  broadcast, probes, directed presence) are routed between servers. Stanzas wait for
+  the stream to be negotiated and are returned to their senders if it fails.
+  ``Parameters.s2s_routes`` sets the address of remote domains (default: the domain,
+  port 5269); ``Parameters.bind_addresses`` the addresses the server listens on.
+* The upload service (XEP-0363) no longer breaks the IQs of servers without it.
+* STARTTLS: the stream header sent right after the TLS handshake was sometimes
+  dropped, and the connection hung.
+* ``test/s2s`` and ``test/e2e`` run again; the end-to-end tests start the servers in
+  subprocesses (two federated domains for S2S).
+* **Security**: versions <= 0.4.x shipped a CA together with its private key (in the
+  repository and in the package), so anyone could sign certificates trusted by any
+  pyjabber server. It is no longer shipped: each installation generates its own CA
+  in the cert path on the first start, and a cert path that still holds the published
+  CA gets a new one (and new host certificates). Clients that trusted the old CA must
+  trust the new local one (``ca_cert.pem`` in the cert path).
+* S2S trusts only the system CAs and the ones given with
+  ``Parameters.s2s_trusted_cas`` / ``--s2s_trusted_ca`` (never the local CA by
+  itself, and never the published one: the server refuses to start). To federate
+  servers with private certificates, sign them with one CA and trust it in all.
+* Generated certificates carry SubjectKeyIdentifier/AuthorityKeyIdentifier and
+  extended key usages for TLS server and client (Python 3.13 strict checks), and
+  their private keys are written readable only by their owner.
 
 0.1.10 (2025-12-28)
 -------------------
