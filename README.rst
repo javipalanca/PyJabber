@@ -115,7 +115,7 @@ Features
      - Description
    * - TLS
      - Implemented
-     - v1.3. Localhost certificate included
+     - v1.3. Local CA and host certificate generated on the first start, or your own
    * - SASL
      - Implemented
      - PLAIN, EXTERNAL (s2s)
@@ -123,8 +123,11 @@ Features
      - Implemented
      - CRUD avaliable
    * - Presence
-     - Implemented (local bound)
-     - Subscribe, Unsubscribed, Initial presence and Unavailable
+     - Implemented
+     - Subscribe, Unsubscribed, Initial presence and Unavailable, also with remote contacts
+   * - Server-to-server
+     - Implemented
+     - Federation with certificates (SASL EXTERNAL, XEP-0178). See the docs: Certificates and federation
 
 Plugins
 -------

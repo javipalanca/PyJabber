@@ -5,9 +5,11 @@ they generate, and route messages, IQs and presences of their users.
 """
 
 import pytest
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from test.e2e.clients import Client
 from test.e2e.servers import free_port
+from test.network.test_CertGenerator import BOTH, issue
 
 A = "server-a.test"
 B = "server-b.test"
@@ -145,3 +147,54 @@ async def test_servers_that_do_not_trust_each_other_do_not_federate(start_server
     finally:
         for client in (alice, bob):
             await client.stop()
+
+
+def own_certificates(tmp_path, eku):
+    """Certificates from a "public" CA, given with cert_file/key_file."""
+    pki = tmp_path / "pki"
+    pki.mkdir(exist_ok=True)
+    domains = {}
+    for domain in (A, B):
+        cert_file, key_file = issue(pki, [domain], eku=eku)
+        domains[domain] = {
+            "cert_file": cert_file,
+            "key_file": key_file,
+            # The system CAs would already trust a real public CA
+            "s2s_trusted_cas": [str(pki / "public-ca" / "ca_cert.pem")],
+        }
+    return domains
+
+
+async def test_federation_with_own_certificates(start_servers, tmp_path):
+    server_a, server_b = start_servers(own_certificates(tmp_path, BOTH), trust=False)
+    alice = Client(f"alice@{A}")
+    bob = Client(f"bob@{B}")
+    await alice.start(server_a.client_port)
+    await bob.start(server_b.client_port)
+    try:
+        alice.send_message(mto=f"bob@{B}", mbody="hi", mtype="chat")
+        message = await bob.next_message(type="chat")
+        assert message["body"] == "hi"
+    finally:
+        for client in (alice, bob):
+            await client.stop()
+
+
+async def test_certificates_without_client_auth_do_not_federate(
+    start_servers, tmp_path
+):
+    # Like the certificates of Let's Encrypt since 2026: the remote server rejects
+    # them in the connections this server opens (it is their TLS client).
+    server_a, server_b = start_servers(
+        own_certificates(tmp_path, [ExtendedKeyUsageOID.SERVER_AUTH]), trust=False
+    )
+    assert "clientAuth" in server_a.log()  # warned on start
+    alice = Client(f"alice@{A}")
+    await alice.start(server_a.client_port)
+    try:
+        alice.send_message(mto=f"bob@{B}", mbody="hello?", mtype="chat")
+        error = await alice.next_message(type="error")
+        assert error["error"]["condition"] == "service-unavailable"
+        assert "unsuitable certificate purpose" in server_b.log()
+    finally:
+        await alice.stop()

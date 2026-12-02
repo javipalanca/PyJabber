@@ -1,10 +1,12 @@
+import datetime
 import os
 import stat
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.x509.oid import ExtendedKeyUsageOID
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from pyjabber.network import CertGenerator as CG
 
@@ -157,3 +159,113 @@ def test_check_trusted_cas_not_a_certificate(tmp_path):
     path.write_text("not a certificate")
     with pytest.raises(ValueError):
         CG.check_trusted_cas([str(path)])
+
+
+def issue(tmp_path, names, eku=(ExtendedKeyUsageOID.SERVER_AUTH,), days=(-1, 90)):
+    """A certificate like the ones of a public CA, with its chain, and its key."""
+    ca_path = tmp_path / "public-ca"
+    if not ca_path.exists():
+        ca_path.mkdir()
+        CG.generate_ca(str(ca_path), name="Public CA")
+    ca = load(ca_path / CG.CA_CERT)
+    ca_key = serialization.load_pem_private_key(
+        (ca_path / CG.CA_KEY).read_bytes(), password=None
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "x")]))
+        .issuer_name(ca.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now + datetime.timedelta(days=days[0]))
+        .not_valid_after(now + datetime.timedelta(days=days[1]))
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), False
+        )
+    )
+    if names:
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False
+        )
+    if eku is not None:
+        builder = builder.add_extension(x509.ExtendedKeyUsage(list(eku)), False)
+    cert = builder.sign(ca_key, hashes.SHA256())
+
+    cert_file = tmp_path / f"fullchain-{len(list(tmp_path.iterdir()))}.pem"
+    cert_file.write_bytes(
+        cert.public_bytes(serialization.Encoding.PEM)
+        + ca.public_bytes(serialization.Encoding.PEM)
+    )
+    key_file = tmp_path / f"privkey-{cert_file.stem}.pem"
+    key_file.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return str(cert_file), str(key_file)
+
+
+BOTH = (ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [[HOST], ["other.org", HOST.upper()], [f"*.{HOST}"]],
+    ids=["exact", "case-insensitive", "wildcard"],
+)
+def test_check_own_cert_ok(tmp_path, names):
+    host = f"xmpp.{HOST}" if names[0].startswith("*") else HOST
+    cert_file, _ = issue(tmp_path, names, eku=BOTH)
+    assert CG.check_own_cert(host, cert_file) == []
+
+
+def test_check_own_cert_without_eku_is_ok(tmp_path):
+    cert_file, _ = issue(tmp_path, [HOST], eku=None)
+    assert CG.check_own_cert(HOST, cert_file) == []
+
+
+@pytest.mark.parametrize(
+    "names, host",
+    [
+        (["other.org"], HOST),
+        ([], HOST),
+        (["*.example.com"], "example.com"),  # a wildcard needs one more label
+        (["*.example.com"], "a.b.example.com"),  # and only one
+    ],
+)
+def test_check_own_cert_wrong_host(tmp_path, names, host):
+    cert_file, _ = issue(tmp_path, names, eku=BOTH)
+    (problem,) = CG.check_own_cert(host, cert_file)
+    assert f"not valid for {host}" in problem
+
+
+@pytest.mark.parametrize(
+    "days, text", [((-90, -1), "expired"), ((1, 90), "not valid until")]
+)
+def test_check_own_cert_dates(tmp_path, days, text):
+    cert_file, _ = issue(tmp_path, [HOST], eku=BOTH, days=days)
+    (problem,) = CG.check_own_cert(HOST, cert_file)
+    assert text in problem
+
+
+def test_check_own_cert_without_client_auth(tmp_path):
+    # Let's Encrypt certificates since 2026: serverAuth only
+    cert_file, _ = issue(tmp_path, [HOST])
+    (problem,) = CG.check_own_cert(HOST, cert_file)
+    assert "clientAuth" in problem
+
+
+def test_check_own_cert_unreadable(tmp_path):
+    with pytest.raises(OSError):
+        CG.check_own_cert(HOST, str(tmp_path / "missing.pem"))
+    garbage = tmp_path / "garbage.pem"
+    garbage.write_text("not a certificate")
+    with pytest.raises(ValueError):
+        CG.check_own_cert(HOST, str(garbage))

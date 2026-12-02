@@ -82,8 +82,10 @@ The Server object admits the same configuration that in the CLI
   :param family: Type of AddressFamily (IPv4 or IPv6)
   :param connection_timeout: Max time without any response from a client. After that, the server will terminate the connection
   :param enable_tls1_3: Boolean. Enables the use of TLSv1.3 in the STARTTLS process
-  :parm cert_path: Path to custom domain certs. By default, the server generates a local CA (ca_cert.pem, ca_key.pem) and, signed by it, the certificate of the hostname
+  :param cert_path: Directory of the local CA (ca_cert.pem, ca_key.pem) and of the certificate of the hostname it signs, generated on the first start. By default, the data directory of the user (see :doc:`/federation`)
+  :param cert_file: Your own certificate (PEM, with its chain) instead of a generated one, with key_file (CLI: --cert, --key)
   :param s2s_trusted_cas: CA files trusted to authenticate remote servers, besides the system CAs (CLI: --s2s_trusted_ca, repeatable)
+  :param s2s_routes: Address and port of remote domains, {domain: (address, port)} (CLI: --s2s_route DOMAIN=ADDRESS[:PORT], repeatable)
 
 .. code-block:: python
 

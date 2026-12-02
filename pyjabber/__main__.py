@@ -2,6 +2,7 @@ import logging
 import os
 import socket
 import sys
+from typing import Dict, Tuple
 
 import click
 import yaml
@@ -18,6 +19,42 @@ from loguru import logger
 from pyjabber.server import Server
 
 FILE_PATH = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_S2S_PORT = 5269
+
+
+def parse_s2s_route(value: str) -> Tuple[str, Tuple[str, int]]:
+    """``domain=address[:port]`` (``[address]:port`` for IPv6) -> (domain, (a, p))"""
+    domain, sep, target = value.partition("=")
+    domain, target = domain.strip(), target.strip()
+    if not sep or not domain or not target:
+        raise ValueError(f"expected DOMAIN=ADDRESS[:PORT], got {value!r}")
+
+    if target.startswith("["):  # [IPv6]:port
+        address, _, rest = target[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+        if rest and not rest.startswith(":"):
+            raise ValueError(f"invalid address in {value!r}")
+    elif target.count(":") == 1:
+        address, port = target.split(":")
+    else:  # a name, an IPv4 address or a bare IPv6 address
+        address, port = target, ""
+
+    if not address:
+        raise ValueError(f"missing address in {value!r}")
+    try:
+        port_number = int(port) if port else DEFAULT_S2S_PORT
+    except ValueError:
+        raise ValueError(f"invalid port in {value!r}") from None
+    if not 0 < port_number < 65536:
+        raise ValueError(f"invalid port in {value!r}")
+    return domain, (address, port_number)
+
+
+def _s2s_routes_option(ctx, param, values) -> Dict[str, Tuple[str, int]]:
+    try:
+        return dict(parse_s2s_route(value) for value in values)
+    except ValueError as e:
+        raise click.BadParameter(str(e)) from None
 
 
 class InterceptHandler(logging.Handler):
@@ -122,7 +159,39 @@ config_defaults = load_config()
     ),
 )
 @click.option(
-    "--cert_path", type=str, default=None, help="Path to the certificate files"
+    "--cert_path",
+    type=str,
+    default=None,
+    help=(
+        "Directory of the local CA and the generated certificates (default: "
+        "the pyjabber data directory of the user, or $PYJABBER_HOME)"
+    ),
+)
+@click.option(
+    "--cert",
+    "cert_file",
+    type=click.Path(exists=True, dir_okay=False),
+    help=(
+        "Certificate of the host (PEM, with its chain), e.g. from a public CA. "
+        "Needs --key; no certificate is generated then"
+    ),
+)
+@click.option(
+    "--key",
+    "key_file",
+    type=click.Path(exists=True, dir_okay=False),
+    help="Private key (PEM) of the certificate given with --cert",
+)
+@click.option(
+    "--s2s_route",
+    "s2s_routes",
+    multiple=True,
+    callback=_s2s_routes_option,
+    metavar="DOMAIN=ADDRESS[:PORT]",
+    help=(
+        "Where to connect to reach a remote domain (S2S). Without a route, a "
+        "domain is reached on its own name, port 5269. Repeat it for several"
+    ),
 )
 @click.option(
     "--s2s_trusted_ca",
@@ -154,6 +223,9 @@ def main(
     database_in_memory,
     message_persistence,
     cert_path,
+    cert_file,
+    key_file,
+    s2s_routes,
     s2s_trusted_cas,
     verbose,
     log_path,
@@ -206,6 +278,9 @@ def main(
         database_purge=database_purge,
         database_in_memory=database_in_memory,
         cert_path=cert_path,
+        cert_file=cert_file,
+        key_file=key_file,
+        s2s_routes=s2s_routes,
         s2s_trusted_cas=list(s2s_trusted_cas),
         message_persistence=message_persistence,
         verbose=verbosity == "TRACE",
