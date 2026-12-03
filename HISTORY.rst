@@ -1,9 +1,10 @@
 =======
 History
 =======
-0.5.0 (unreleased)
+0.5.0 (2026-12-03)
 ------------------
-Development branch after 0.4.5 (0.4.6b1 was published from it):
+First release of the asyncio rewrite (0.4.6b1 was a preview of it), with
+server-to-server federation:
 
 * Presence, roster and PubSub rewritten on asyncio and the async SQLAlchemy engine.
 * Message routing: messages to a bare JID go to the available resources with the
