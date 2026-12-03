@@ -1,0 +1,56 @@
+name: Documentation
+
+# The documentation is built (warnings are errors) on every push and pull request,
+# and published to GitHub Pages with every release tag (v*), or by hand.
+
+on:
+  push:
+    branches: [ "master", "develop" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "master", "develop" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Build the documentation
+        run: |
+          uv python install 3.14
+          uv run --python 3.14 --extra docs sphinx-build -W --keep-going -b html docs docs/_build/html
+
+      - name: Upload the site
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/_build/html
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

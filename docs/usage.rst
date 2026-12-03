@@ -1,107 +1,181 @@
-============
-Quick Start
-============
+=====
+Usage
+=====
 
 
-Launch server via CLI
+From the command line
 ---------------------
 
-After PyJabber has been installed as explained in the :doc:`/installation`, you'll be able to launch a server instance 
-directly from any terminal with just typing
+Once PyJabber is installed (see :doc:`/installation`), ``pyjabber`` starts a server
+with the default parameters:
 
 .. code-block:: console
 
     $ pyjabber
 
+.. code-block:: text
+
+    INFO: Certificates in ~/.local/share/pyjabber/certs (clients that check the certificate of the server must trust ca_cert.pem)
+    INFO: Starting protocols...
+    INFO: Serving admin webpage on http://localhost:9090
+    INFO: Client domain => localhost
+    INFO: Server is listening clients on [('127.0.0.1', 5222)]
+    INFO: Server is listening servers on [('127.0.0.1', 5269)]
+    SUCCESS: Server started...
+
+The options:
+
+.. code-block:: text
+
+    Usage: pyjabber [OPTIONS]
+
+    Options:
+      --host TEXT                     Host name  [default: localhost]
+      --client_port INTEGER           Server-to-client port  [default: 5222]
+      --server_port INTEGER           Server-to-protocols port  [default: 5269]
+      --family [ipv4|ipv6]            (ipv4 / ipv6)  [default: ipv4]
+      --timeout INTEGER               Timeout for connection  [default: 60]
+      --database_path TEXT            Path for db file  [default:
+                                      ./pyjabber.db]
+      --database_purge                Restore db file to default state (empty)
+      --database_in_memory            Database in memory. The data will be erased
+                                      after protocols shutdown
+      --message_persistence           Keep the unsent messages in memory waiting
+                                      for the receiver client to connect
+      --cert_path TEXT                Directory of the local CA and the generated
+                                      certificates (default: the pyjabber data
+                                      directory of the user, or $PYJABBER_HOME)
+      --cert FILE                     Certificate of the host (PEM, with its
+                                      chain), e.g. from a public CA. Needs --key;
+                                      no certificate is generated then
+      --key FILE                      Private key (PEM) of the certificate given
+                                      with --cert
+      --s2s_route DOMAIN=ADDRESS[:PORT]
+                                      Where to connect to reach a remote domain
+                                      (S2S). Without a route, the SRV records of
+                                      the domain (_xmpp-server._tcp) are used, or
+                                      else the domain itself, port 5269. Repeat it
+                                      for several
+      --s2s_trusted_ca FILE           CA file (PEM) trusted to authenticate remote
+                                      servers, besides the system CAs. Repeat it
+                                      for several CAs
+      --s2s_dialback                  Accept and use Server Dialback (XEP-0220) to
+                                      authenticate remote servers whose
+                                      certificate cannot authenticate them (e.g.
+                                      Let's Encrypt certificates without
+                                      clientAuth). Weaker: it relies on the DNS
+      -v, --verbose                   Show verbose debug level: -v INFO -vv DEBUG,
+                                      -vvv level TRACE,
+      --log_path TEXT                 Path to log dumpfile
+      -D, --debug                     Enables debug mode in Asyncio
+      -f, --force                     Runs without waiting confirmation
+      --help                          Show this message and exit.
+
+For example, a server for the domain ``example.com``, with its database in
+``/var/lib/pyjabber`` and debug logs:
+
 .. code-block:: console
 
-    {DATE} | INFO     | pyjabber.server:run_server:64 - Starting server...
-    {DATE} | INFO     | pyjabber.server:run_server:95 - Client domain => localhost
-    {DATE} | INFO     | pyjabber.server:run_server:96 - Server is listening clients on [('127.0.0.1', 5222), ('X.X.X.X', 5222)]
-    {DATE} | INFO     | pyjabber.server:run_server:113 - Server is listening servers on [('0.0.0.0', 5269)]
-    {DATE} | INFO     | pyjabber.server:run_server:114 - Server started...
-    {DATE} | INFO     | pyjabber.webpage.adminPage:admin_instance:27 - Serving admin webpage on http://localhost:9090
-
-This will start an instance with the default parameters, and ready to accept connections via the configured ports
-
-You can also edit the parameters with the options and flags available
-
-.. code-block:: console
-
-  $ pyjabber --help
+    $ pyjabber --host example.com --database_path /var/lib/pyjabber/pyjabber.db -vv
 
 
-.. code-block:: console
+From Python
+-----------
 
-  Options:
-    --host TEXT                Host name  [default: localhost]
-    --client_port INTEGER      Server-to-client port  [default: 5222]
-    --server_port INTEGER      Server-to-server port  [default: 5269]
-    --server_out_port INTEGER  Server-to-server port (Outcoming connection)
-                              [default: 5269]
-    --family [ipv4|ipv6]       (ipv4 / ipv6)  [default: ipv4]
-    --tls1_3                   Enables TLSv1_3
-    --timeout INTEGER          Timeout for connection  [default: 60]
-    --log_level [INFO|DEBUG]   Log level alert  [default: INFO]
-    --log_path TEXT            Path to log dumpfile
-    -D, --debug                Enables debug mode in Asyncio
-    --help                     Show this message and exit.
-
-For example, to deploy a server that bounds with the host "example.com", and display the debug logger in the STDOUT:
-
-.. code-block:: console
-
-  $ pyjabber --host example.com --log_level DEBUG
-
-Launch server via Python script
--------------------------------
-
-Another way of deploy the server is to create a Server object instance
+:class:`~pyjabber.server.Server` takes its configuration in a
+:class:`~pyjabber.server_parameters.Parameters` object, and ``Server.start()`` is a
+coroutine:
 
 .. code-block:: python
 
-  from pyjabber import Server
+    import asyncio
 
-  my_server = Server()
+    from pyjabber import Parameters, Server
 
-and start to listening for new connections
+    server = Server(Parameters(host="example.com", database_in_memory=True))
+    asyncio.run(server.start())
 
-.. code-block:: python
-
-  my_server.start()
-
-The Server object admits the same configuration that in the CLI 
-
-.. code-block:: console
-
-  Server class
-
-  :param host: Host for the clients connections (localhost by default)
-  :param client_port: Port for client connections (5222 by default)
-  :param server_port: Port for server-to-server connections (5269 by default)
-  :param family: Type of AddressFamily (IPv4 or IPv6)
-  :param connection_timeout: Max time without any response from a client. After that, the server will terminate the connection
-  :param enable_tls1_3: Boolean. Enables the use of TLSv1.3 in the STARTTLS process
-  :param cert_path: Directory of the local CA (ca_cert.pem, ca_key.pem) and of the certificate of the hostname it signs, generated on the first start. By default, the data directory of the user (see :doc:`/federation`)
-  :param cert_file: Your own certificate (PEM, with its chain) instead of a generated one, with key_file (CLI: --cert, --key)
-  :param s2s_trusted_cas: CA files trusted to authenticate remote servers, besides the system CAs (CLI: --s2s_trusted_ca, repeatable)
-  :param s2s_dialback: Accept and use Server Dialback (XEP-0220) for remote servers, default False (CLI: --s2s_dialback)
-  :param s2s_routes: Address and port of remote domains, {domain: (address, port)} (CLI: --s2s_route DOMAIN=ADDRESS[:PORT], repeatable)
+As a coroutine, the server can run together with other tasks of an asyncio
+application:
 
 .. code-block:: python
 
-  my_server = Server (
-        host='localhost',
-        client_port=5222,
-        server_port=5269,
-        server_out_port=5269,
-        family=socket.AF_INET,
-        connection_timeout=60,
-        enable_tls1_3=False,
-        cert_path=None
-  ):
+    async def main():
+        server = Server(Parameters(host="example.com"))
+        await asyncio.gather(server.start(), my_other_task())
+
+    asyncio.run(main())
+
+``server.ready`` is an :class:`asyncio.Event` set when the server is listening.
 
 
+Parameters
+----------
 
+.. list-table::
+   :widths: 25 20 55
+   :header-rows: 1
 
-
+   * - Parameter
+     - Default
+     - Description
+   * - ``host``
+     - ``"localhost"``
+     - Domain of the server (CLI: ``--host``)
+   * - ``client_port``
+     - ``5222``
+     - Port for client connections (``--client_port``)
+   * - ``server_port``
+     - ``5269``
+     - Port for server-to-server connections (``--server_port``)
+   * - ``family``
+     - ``socket.AF_INET``
+     - IPv4 or IPv6 (``--family``)
+   * - ``bind_addresses``
+     - host name and local IP
+     - Addresses the listeners are bound to
+   * - ``connection_timeout``
+     - ``60``
+     - Seconds without traffic before a connection is closed (``--timeout``)
+   * - ``database_path``
+     - ``./pyjabber.db``
+     - SQLite database file (``--database_path``)
+   * - ``database_in_memory``
+     - ``False``
+     - Database in memory, lost when the server stops (``--database_in_memory``)
+   * - ``database_purge``
+     - ``False``
+     - Empty the database on start (``--database_purge``)
+   * - ``message_persistence``
+     - ``True``
+     - Keep the messages for offline users until they log in. From the command
+       line it is off unless ``--message_persistence`` is given
+   * - ``cert_path``
+     - user data directory
+     - Directory of the local CA and the generated certificates (``--cert_path``,
+       see :doc:`/federation`)
+   * - ``cert_file``, ``key_file``
+     - ``None``
+     - Your own certificate (PEM, with its chain) and its key, instead of a
+       generated one (``--cert``, ``--key``)
+   * - ``s2s_trusted_cas``
+     - ``[]``
+     - CA files trusted to authenticate remote servers, besides the system CAs
+       (``--s2s_trusted_ca``, repeatable)
+   * - ``s2s_routes``
+     - ``{}``
+     - Address and port of remote domains, ``{domain: (address, port)}``
+       (``--s2s_route DOMAIN=ADDRESS[:PORT]``, repeatable)
+   * - ``s2s_dialback``
+     - ``False``
+     - Accept and use Server Dialback (XEP-0220) for remote servers
+       (``--s2s_dialback``)
+   * - ``verbose``
+     - ``False``
+     - Log the XML of every connection
+   * - ``plugins``
+     - all
+     - Namespaces of the plugins (XEPs) enabled
+   * - ``items``
+     - PubSub and HTTP Upload
+     - Services announced with Service Discovery (XEP-0030)

@@ -48,8 +48,8 @@ master_doc = "index"
 
 # General information about the project.
 project = "PyJabber"
-copyright = "2024, Aarón Raya"
-author = "Aarón Raya"
+copyright = "2024-2026, Aarón Raya, Javi Palanca"
+author = "Aarón Raya, Javi Palanca"
 
 # The version info for the project you're documenting, acts as replacement
 # for |version| and |release|, also used in various other places throughout
@@ -90,9 +90,6 @@ html_theme = "furo"
 # theme further.  For a list of options available for each theme, see the
 # documentation.
 #
-html_theme_options = dict(
-    project_name="PyJabber",
-)
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,

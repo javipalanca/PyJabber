@@ -2,10 +2,15 @@
 Credits
 =======
 
-Development Lead
-----------------
+Author
+------
 
-* Aarón Raya <aaron.raya.lopez@gmail.com>
+* Aarón Raya López <aaron.raya.lopez@gmail.com>
+
+Maintainer
+----------
+
+* Javi Palanca <https://github.com/javipalanca>
 
 Contributors
 ------------

@@ -29,6 +29,14 @@ Development branch after 0.4.5 (0.4.6b1 was published from it):
 * Test suite updated to the async code.
 * Supported Python versions: 3.10 to 3.14. Python 3.9 (end of life) is no longer
   supported; Python 3.15 is tested in CI as experimental.
+* README rewritten (description, quick start, features and XEPs as they are now).
+  The project lives at https://github.com/javipalanca/PyJabber.
+* The documentation is published on GitHub Pages
+  (https://javipalanca.github.io/PyJabber/) with every release tag, and built
+  (warnings as errors) on every pull request. Read the Docs had been failing to
+  build it since May 2026. Usage, installation, architecture and control panel
+  pages updated; the stale generated API pages removed.
+* The Makefile and CONTRIBUTING use uv, ruff and the current release process.
 * Server-to-server federation (RFC 6120 §13): STARTTLS with certificate checks on both
   ends and SASL EXTERNAL (XEP-0178) with the generated certificates. Messages, IQs
   (ping, requests to full JIDs and their answers) and presences (subscriptions,

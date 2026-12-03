@@ -25,7 +25,7 @@ class XMLProtocol(asyncio.Protocol):
 
     :param namespace: namespace of the XML tags (jabber:client or jabber:server)
     :param connection_timeout: Max time without any response from a client.
-    After that, the protocols will terminate the connection
+        After that, the connection is closed
     """
 
     __slots__ = (

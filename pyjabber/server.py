@@ -30,11 +30,11 @@ SERVER_FILE_PATH = os.path.dirname(os.path.abspath(__file__))
 
 
 class Server:
-    """Server class
+    """The XMPP server.
 
-    :param param: Instance of Parameter class, with all the configuration available
-        for the server. If not provided,
-    a default profile will be loaded
+    :param param: The configuration of the server
+        (:class:`~pyjabber.server_parameters.Parameters`). By default, a server
+        for ``localhost`` with the default parameters.
     """
 
     def __init__(self, param: Parameters = Parameters()):

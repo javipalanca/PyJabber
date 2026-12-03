@@ -4,48 +4,36 @@
 Installation
 ============
 
+PyJabber needs Python 3.10 or newer, on Linux, macOS or Windows.
+
 
 Stable release
 --------------
-
-To install PyJabber, run this command in your terminal:
 
 .. code-block:: console
 
     $ pip install pyjabber
 
-This is the preferred method to install PyJabber, as it will always install the most recent stable release.
-
-If you don't have `pip`_ installed, this `Python installation guide`_ can guide
-you through the process.
-
-.. _pip: https://pip.pypa.io
-.. _Python installation guide: http://docs.python-guide.org/en/latest/starting/installation/
+This installs the most recent stable release, with the ``pyjabber`` command.
 
 
 From sources
 ------------
 
-The sources for PyJabber can be downloaded from the `Github repo`_.
-
-You can either clone the public repository:
+The sources are in the `GitHub repository`_:
 
 .. code-block:: console
 
-    $ git clone git://github.com/dinothor/pyjabber
+    $ git clone https://github.com/javipalanca/PyJabber.git
+    $ cd PyJabber
+    $ pip install .
 
-Or download the `tarball`_:
-
-.. code-block:: console
-
-    $ curl -OJL https://github.com/dinothor/pyjabber/tarball/master
-
-Once you have a copy of the source, you can install it with:
+For development, with `uv`_:
 
 .. code-block:: console
 
-    $ python setup.py install
+    $ uv sync --extra test
+    $ uv run pytest
 
-
-.. _Github repo: https://github.com/dinothor/pyjabber
-.. _tarball: https://github.com/dinothor/pyjabber/tarball/master
+.. _GitHub repository: https://github.com/javipalanca/PyJabber
+.. _uv: https://docs.astral.sh/uv/
