@@ -138,10 +138,6 @@ commands = ruff check pyjabber
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-filterwarnings = [
-    # slixmpp (clients of the end-to-end tests), on Python >= 3.14
-    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:slixmpp.*",
-]
 pythonpath = ["."]
 norecursedirs = [".git", "webpage", "alembic_local"]
 testpaths = ["test"]
