@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import shutil
 import socket
 import subprocess
@@ -23,10 +24,29 @@ PLUGINS = [
 ]
 
 
+# Ports for the test servers, below the ephemeral ranges of Linux (32768-60999),
+# macOS and Windows (49152-65535). A port picked by the system (bind to port 0)
+# is ephemeral: between its release here and the bind of the server, the
+# outgoing connections of other processes (e.g. other servers of the test) can
+# take it as their source port, and the server fails with "address in use".
+PORT_RANGE = (20000, 32000)
+_rng = random.Random()
+_given = set()  # never the same port twice in a test run
+
+
 def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    for _ in range(100):
+        port = _rng.randrange(*PORT_RANGE)
+        if port in _given:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _given.add(port)
+        return port
+    raise RuntimeError(f"No free port in {PORT_RANGE}")
 
 
 def wait_for_port(port: int, process: subprocess.Popen, timeout: float = 30):
