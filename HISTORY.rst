@@ -38,6 +38,8 @@ server-to-server federation:
   build it since May 2026. Usage, installation, architecture and control panel
   pages updated; the stale generated API pages removed.
 * The Makefile and CONTRIBUTING use uv, ruff and the current release process.
+* Releases are published to PyPI with Trusted Publishing (no token), after
+  checking that the tag matches the version of the package.
 * Server-to-server federation (RFC 6120 §13): STARTTLS with certificate checks on both
   ends and SASL EXTERNAL (XEP-0178) with the generated certificates. Messages, IQs
   (ping, requests to full JIDs and their answers) and presences (subscriptions,
