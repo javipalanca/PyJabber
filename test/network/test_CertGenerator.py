@@ -262,6 +262,16 @@ def test_check_own_cert_without_client_auth(tmp_path):
     assert "clientAuth" in problem
 
 
+@pytest.mark.parametrize(
+    "eku, expected",
+    [(BOTH, True), (None, True), ((ExtendedKeyUsageOID.SERVER_AUTH,), False)],
+    ids=["both", "no-eku", "server-only"],
+)
+def test_has_client_auth(tmp_path, eku, expected):
+    cert_file, _ = issue(tmp_path, [HOST], eku=eku)
+    assert CG.has_client_auth(cert_file) is expected
+
+
 def test_check_own_cert_unreadable(tmp_path):
     with pytest.raises(OSError):
         CG.check_own_cert(HOST, str(tmp_path / "missing.pem"))

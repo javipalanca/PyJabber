@@ -204,6 +204,15 @@ config_defaults = load_config()
     ),
 )
 @click.option(
+    "--s2s_dialback",
+    is_flag=True,
+    help=(
+        "Accept and use Server Dialback (XEP-0220) to authenticate remote servers "
+        "whose certificate cannot authenticate them (e.g. Let's Encrypt "
+        "certificates without clientAuth). Weaker: it relies on the DNS"
+    ),
+)
+@click.option(
     "-v",
     "--verbose",
     count=True,
@@ -227,6 +236,7 @@ def main(
     key_file,
     s2s_routes,
     s2s_trusted_cas,
+    s2s_dialback,
     verbose,
     log_path,
     debug,
@@ -282,6 +292,7 @@ def main(
         key_file=key_file,
         s2s_routes=s2s_routes,
         s2s_trusted_cas=list(s2s_trusted_cas),
+        s2s_dialback=s2s_dialback,
         message_persistence=message_persistence,
         verbose=verbosity == "TRACE",
         plugins=config_defaults["modules"],

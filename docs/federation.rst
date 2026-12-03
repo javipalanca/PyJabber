@@ -96,9 +96,53 @@ returned to their senders with a ``service-unavailable`` error.
    ``serverAuth`` only are rejected in the connections their server opens. This is
    the case of **Let's Encrypt certificates issued since 2026**, which no longer
    include ``clientAuth``. Such certificates work for client connections, but not
-   for federation: use a private CA (below), or a certificate with both usages.
-   Server Dialback (XEP-0220), which other XMPP servers use in that case, is not
-   supported yet.
+   for SASL EXTERNAL: enable Server Dialback (below), or use a private CA (below)
+   or a certificate with both usages.
+
+
+Server Dialback
+---------------
+
+Server Dialback (XEP-0220) authenticates a remote server without its certificate,
+and is what other XMPP servers (Prosody, ejabberd...) use when certificates are not
+enough. It is **disabled by default**; enable it with:
+
+.. code-block:: console
+
+  $ pyjabber --host example.com --cert fullchain.pem --key privkey.pem --s2s_dialback
+
+.. code-block:: python
+
+  Parameters(host="example.com", s2s_dialback=True)
+
+How it works, when ``a.example`` connects to ``b.example``:
+
+1. TLS is negotiated as usual. ``a.example`` still checks the certificate of
+   ``b.example``, which must be valid for its domain.
+2. ``a.example`` sends a key, generated from a secret only it knows, the two
+   domains and the id of the stream (XEP-0185).
+3. ``b.example`` opens a short connection to the server of ``a.example``, found
+   through the DNS (or ``--s2s_route``), and asks whether that key is right.
+   Only the real ``a.example`` can say yes.
+
+Things to know:
+
+* It relies on the DNS: whoever controls the DNS answers for ``a.example`` (or the
+  ``--s2s_route`` of ``b.example``) can impersonate it. Certificates with SASL
+  EXTERNAL are stronger: use them when you can.
+* With dialback enabled, the incoming S2S connections **do not request the
+  certificate** of the remote server (Python cannot request it without rejecting
+  certificates that lack ``clientAuth``, which are the reason to use dialback),
+  so every remote server authenticates with dialback, even the ones with a good
+  certificate.
+* The connections this server opens present its certificate only if it has
+  ``clientAuth``; they use SASL EXTERNAL if the remote server offers it, and
+  dialback otherwise (or if SASL EXTERNAL fails).
+* Both servers must enable it. The certificate of the server that is connected
+  to must still be trusted (system CAs or ``--s2s_trusted_ca``): dialback does not
+  replace that check.
+* Only the domain of the stream is authenticated on each connection (no
+  multiplexing of several domains, XEP-0220 §2.5).
 
 
 Federating your own servers (private CA)
@@ -192,8 +236,16 @@ The logs of both servers tell why a federation fails:
 
 ``certificate verify failed: unsuitable certificate purpose``
     The certificate of the server that opened the connection has no ``clientAuth``
-    usage (see the note above). With OpenSSL 1.1 the message is ``unsupported
-    certificate purpose``.
+    usage (see the note above): enable ``--s2s_dialback`` in both servers. With
+    OpenSSL 1.1 the message is ``unsupported certificate purpose``.
+
+``Invalid dialback key from <domain>``
+    The authoritative server of that domain did not recognise the key: the
+    connection did not come from it (or it restarted meanwhile).
+
+``Unable to verify the dialback key of <domain>``
+    The authoritative server of that domain could not be reached or asked: check
+    its DNS records (or ``--s2s_route``) and that it has dialback enabled.
 
 ``certificate verify failed: Hostname mismatch``
     The certificate of the remote server is not valid for its domain.

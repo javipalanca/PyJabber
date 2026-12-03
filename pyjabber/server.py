@@ -4,7 +4,7 @@ import os
 import signal
 import ssl
 from concurrent.futures.process import ProcessPoolExecutor
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from loguru import logger
 
@@ -72,15 +72,30 @@ class Server:
         # certificate and check the other one, against the system CAs and the CAs
         # explicitly trusted (s2s_trusted_cas). The local CA is not trusted by
         # itself: it only proves something to the servers that chose to trust it.
+        #
+        # With Server Dialback (XEP-0220), the incoming connections do not ask for
+        # the certificate of the remote server: Python cannot ask for it without
+        # rejecting the connection when it is not valid for TLS clients (e.g.
+        # without clientAuth), which is the case dialback is for. The remote
+        # servers authenticate with dialback then. And this server only presents
+        # its certificate in the connections it opens if it is valid for that.
+        present_cert = not param.s2s_dialback or CertGenerator.has_client_auth(certfile)
         ssl_context_s2s = self._s2s_ssl_context(
-            ssl.Purpose.SERVER_AUTH, certfile, keyfile, trusted_cas
+            ssl.Purpose.SERVER_AUTH,
+            certfile if present_cert else None,
+            keyfile if present_cert else None,
+            trusted_cas,
         )
         ssl_context_s2s_incoming = self._s2s_ssl_context(
             ssl.Purpose.CLIENT_AUTH, certfile, keyfile, trusted_cas
         )
-        # A remote server without certificate can still connect: it fails SASL
-        # EXTERNAL afterwards, with a proper <not-authorized/> answer.
-        ssl_context_s2s_incoming.verify_mode = ssl.CERT_OPTIONAL
+        if param.s2s_dialback:
+            ssl_context_s2s_incoming.verify_mode = ssl.CERT_NONE
+            logger.info("Server Dialback (XEP-0220) enabled for S2S")
+        else:
+            # A remote server without certificate can still connect: it fails SASL
+            # EXTERNAL afterwards, with a proper <not-authorized/> answer.
+            ssl_context_s2s_incoming.verify_mode = ssl.CERT_OPTIONAL
 
         domains = ["127.0.0.1", self._host]
         if self._public_ip:
@@ -93,6 +108,7 @@ class Server:
             ssl_context_s2s=ssl_context_s2s,
             ssl_context_s2s_incoming=ssl_context_s2s_incoming,
             s2s_routes=dict(param.s2s_routes),
+            s2s_dialback=param.s2s_dialback,
             connection_timeout=param.connection_timeout,
             family=self._family,
             server_port=self._server_port,
@@ -185,10 +201,14 @@ class Server:
 
     @staticmethod
     def _s2s_ssl_context(
-        purpose: ssl.Purpose, certfile: str, keyfile: str, trusted_cas: List[str]
+        purpose: ssl.Purpose,
+        certfile: Optional[str],
+        keyfile: Optional[str],
+        trusted_cas: List[str],
     ) -> ssl.SSLContext:
         context = ssl.create_default_context(purpose)  # with the system CAs
-        context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        if certfile:
+            context.load_cert_chain(certfile=certfile, keyfile=keyfile)
         for ca_file in trusted_cas:
             context.load_verify_locations(cafile=ca_file)
         return context

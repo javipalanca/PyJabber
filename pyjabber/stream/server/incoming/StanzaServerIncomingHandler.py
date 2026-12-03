@@ -5,6 +5,7 @@ from loguru import logger
 from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.handlers.StanzaHandler import StanzaHandler
 from pyjabber.stream.JID import JID, domain_of
+from pyjabber.stream.server import dialback
 from pyjabber.stream.server.routing import is_local, route_remote
 from pyjabber.utils import ClarkNotation as CN
 
@@ -35,6 +36,24 @@ class StanzaServerIncomingHandler(StanzaHandler):
         )
 
     async def feed(self, element: ET.Element):
+        if element.tag == dialback.RESULT:
+            # Dialback for another domain on the same stream (XEP-0220 §2.5,
+            # multiplexing) is not supported: refused with a dialback error
+            # (§2.4), which does not close the stream.
+            logger.info(
+                f"Dialback for <{element.attrib.get('from')}> refused on the stream "
+                f"of <{self._remote_host}>"
+            )
+            self._transport.write(
+                dialback.result_answer(
+                    element.attrib.get("to", ""),
+                    element.attrib.get("from", ""),
+                    "error",
+                    "not-acceptable",
+                )
+            )
+            return
+
         handler = self._functions.get(element.tag)
         if handler is None:
             logger.warning(

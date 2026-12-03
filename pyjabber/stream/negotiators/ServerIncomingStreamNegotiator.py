@@ -1,5 +1,6 @@
 import asyncio
 from typing import Optional, Union
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from loguru import logger
@@ -12,6 +13,7 @@ from pyjabber.network.utils.TransportProxy import TransportProxy
 from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError
 from pyjabber.stream.negotiators.StreamNegotiator import StreamNegotiator
+from pyjabber.stream.server import dialback
 from pyjabber.stream.utils.Enums import Signal, Stage
 from pyjabber.stream.utils.Stream import Stream
 from pyjabber.utils import Exceptions as EX
@@ -27,13 +29,21 @@ class ServerIncomingStreamNegotiator(StreamNegotiator):
     1. STARTTLS (mandatory), with a certificate requested from the remote server.
     2. SASL EXTERNAL (XEP-0178): the certificate must match the 'from' of its stream.
     3. An empty <stream:features/>: the stream is ready to receive stanzas.
+
+    With ``s2s_dialback`` the certificate is not requested, and Server Dialback
+    (XEP-0220) replaces SASL EXTERNAL in step 2: the key sent in <db:result> is
+    checked with the authoritative server of the remote domain, and the stream is
+    ready when it is valid. A <db:verify> received in step 2 is answered as the
+    authoritative server of this domain.
     """
 
-    __slots__ = ("_from_claim",)
+    __slots__ = ("_from_claim", "_stream_id", "_dialback")
 
     def __init__(self, transport, protocol, parser, handler) -> None:
         super().__init__(transport, protocol, parser, handler)
         self._from_claim: Optional[str] = None
+        self._stream_id: Optional[str] = None
+        self._dialback = AppConfig.app_config.s2s_dialback
         self._stages_handlers[Stage.AUTH] = self._handle_done_negotiation
         self._stages_handlers.pop(Stage.BIND, None)
 
@@ -58,8 +68,16 @@ class ServerIncomingStreamNegotiator(StreamNegotiator):
 
     def _open_stream(self, elem: ET.Element):
         """Answers a stream header of the remote server (RFC 6120 §4.7)."""
+        # Dialback keys depend on the id of the (last) stream
+        self._stream_id = str(uuid4())
         self._transport.write(
-            Stream.responseStream(elem.attrib, server=True, from_=self._host)
+            Stream.responseStream(
+                elem.attrib,
+                server=True,
+                from_=self._host,
+                id_=self._stream_id,
+                dialback=self._dialback,
+            )
         )
 
         to = elem.attrib.get("to")
@@ -126,12 +144,23 @@ class ServerIncomingStreamNegotiator(StreamNegotiator):
     async def _handle_init_ssl(self, _):
         self._stream_feature.reset()
 
-        self._stream_feature.register(SASL_feature([MECHANISM.EXTERNAL]))
+        if self._dialback:
+            # No certificate was requested: SASL EXTERNAL could not succeed
+            self._stream_feature.register(dialback.feature())
+        else:
+            self._stream_feature.register(SASL_feature([MECHANISM.EXTERNAL]))
         self._transport.write(self._stream_feature.to_bytes())
 
         self._stage = Stage.SASL
 
     async def _handle_ssl(self, element: ET.Element):
+        if element.tag == dialback.VERIFY:
+            return self._answer_verify(element)
+        if self._dialback:
+            if element.tag == dialback.RESULT:
+                return await self._handle_dialback_result(element)
+            raise NotAuthorizerStreamNegotiationException("dialback is required")
+
         if element.tag != "{urn:ietf:params:xml:ns:xmpp-sasl}auth":
             raise NotAuthorizerStreamNegotiationException("SASL is required")
 
@@ -148,6 +177,88 @@ class ServerIncomingStreamNegotiator(StreamNegotiator):
             )
             logger.info(f"Remote server <{self._from_claim}> authenticated")
             self._stage = Stage.AUTH
+
+    def _answer_verify(self, element: ET.Element) -> None:
+        """
+        As the authoritative server (XEP-0220 §2.3.2): whether the key is the one
+        this server generated for a stream to the receiving server.
+        """
+        receiving = element.attrib.get("from", "")
+        originating = element.attrib.get("to", "")
+        stream_id = element.attrib.get("id", "")
+        valid = originating in AppConfig.app_config.domains and dialback.is_valid_key(
+            element.text, receiving, originating, stream_id
+        )
+        logger.info(
+            f"Dialback key of <{originating}> for <{receiving}> "
+            f"{'valid' if valid else 'invalid'}"
+        )
+        self._transport.write(
+            dialback.verify_answer(originating, receiving, stream_id, valid)
+        )
+
+    async def _handle_dialback_result(self, element: ET.Element):
+        """
+        As the receiving server (XEP-0220 §2.1.2): checks the key with the
+        authoritative server of the remote domain.
+        """
+        originating = element.attrib.get("from")
+        receiving = element.attrib.get("to")
+
+        if receiving not in AppConfig.app_config.domains:
+            self._transport.write(
+                dialback.result_answer(
+                    receiving or self._host,
+                    originating or "",
+                    "error",
+                    "item-not-found",
+                )
+            )
+            raise NotAuthorizerStreamNegotiationException(f"unknown host {receiving}")
+        if originating != self._from_claim:
+            # Only the domain of the stream (no multiplexing, XEP-0220 §2.5)
+            self._transport.write(
+                dialback.result_answer(
+                    receiving, originating or "", "error", "not-acceptable"
+                )
+            )
+            raise NotAuthorizerStreamNegotiationException(
+                f"dialback for {originating} in a stream from {self._from_claim}"
+            )
+
+        try:
+            valid = await dialback.verify(
+                receiving,
+                originating,
+                self._stream_id,
+                (element.text or "").strip(),
+                AppConfig.app_config.ssl_context_s2s,
+                AppConfig.app_config.s2s_routes,
+                AppConfig.app_config.family,
+            )
+        except dialback.DialbackError as e:
+            logger.warning(f"Unable to verify the dialback key of <{originating}>: {e}")
+            self._transport.write(
+                dialback.result_answer(
+                    receiving, originating, "error", "remote-server-timeout"
+                )
+            )
+            await self._connection_manager.close_server_incoming(self._peer)
+            return Signal.FORCE_CLOSE
+
+        if not valid:
+            logger.warning(f"Invalid dialback key from <{originating}> ({self._peer})")
+            self._transport.write(
+                dialback.result_answer(receiving, originating, "invalid")
+            )
+            await self._connection_manager.close_server_incoming(self._peer)
+            return Signal.FORCE_CLOSE
+
+        self._transport.write(dialback.result_answer(receiving, originating, "valid"))
+        await self._connection_manager.set_host_server_incoming(self._peer, originating)
+        logger.info(f"Remote server <{originating}> authenticated (Server Dialback)")
+        self._stage = Stage.READY
+        return Signal.DONE
 
     async def _handle_done_negotiation(self, element: ET.Element):
         """Stream restarted after SASL: there are no more features to negotiate."""
