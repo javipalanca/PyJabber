@@ -1,5 +1,12 @@
 name: PyPI publish on tag
 
+# Publishes the package to PyPI when a release tag (v*) is pushed.
+#
+# It uses PyPI Trusted Publishing (OIDC): no token is stored in GitHub. PyPI must
+# list this workflow as a trusted publisher of the project (PyPI > pyjabber >
+# Settings > Publishing: owner javipalanca, repository PyJabber, workflow
+# deploy-pypi.yml, environment pypi).
+
 on:
   push:
     tags:
@@ -8,6 +15,12 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyjabber/
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for PyPI Trusted Publishing
 
     steps:
       - name: Check out the repository
@@ -15,20 +28,21 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          version: "latest"
 
       - name: Set up Python
         run: uv python install 3.14
 
-      -  name: Build the package
-         run: |
-           uv build
+      - name: Build the package
+        run: uv build
 
-      -  name: Publish the package to PyPI
-         env:
-           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
-         run: |
-           uv publish
+      - name: Check that the tag is the version of the package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ ! -f "dist/pyjabber-${version}-py3-none-any.whl" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the package:" dist/*
+            exit 1
+          fi
 
+      - name: Publish the package to PyPI
+        # --check-url: files already on PyPI (e.g. a re-run) are skipped
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
