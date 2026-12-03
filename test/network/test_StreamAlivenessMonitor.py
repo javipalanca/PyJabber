@@ -27,8 +27,7 @@ class MonitorContext:
 
 @pytest.fixture
 async def monitor():
-    # created inside the running loop, as in XMLProtocol.connection_made (with
-    # Python 3.9 an asyncio.Event is bound to the loop current at creation time)
+    # created inside the running loop, as in XMLProtocol.connection_made
     callback = Mock()
     mon = StreamAlivenessMonitor(timeout=0.1, callback=callback)
     return MonitorContext(mon, callback)
