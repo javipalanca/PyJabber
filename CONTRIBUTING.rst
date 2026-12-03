@@ -15,7 +15,7 @@ Types of Contributions
 Report Bugs
 ~~~~~~~~~~~
 
-Report bugs at https://github.com/dinothor/pyjabber/issues.
+Report bugs at https://github.com/javipalanca/PyJabber/issues.
 
 If you are reporting a bug, please include:
 
@@ -45,7 +45,7 @@ articles, and such.
 Submit Feedback
 ~~~~~~~~~~~~~~~
 
-The best way to send feedback is to file an issue at https://github.com/dinothor/pyjabber/issues.
+The best way to send feedback is to file an issue at https://github.com/javipalanca/PyJabber/issues.
 
 If you are proposing a feature:
 
@@ -64,11 +64,10 @@ Ready to contribute? Here's how to set up `pyjabber` for local development.
 
     $ git clone git@github.com:your_name_here/pyjabber.git
 
-3. Install your local copy into a virtualenv. Assuming you have virtualenvwrapper installed, this is how you set up your fork for local development::
+3. Install your local copy with `uv <https://docs.astral.sh/uv/>`_::
 
-    $ mkvirtualenv pyjabber
     $ cd pyjabber/
-    $ python setup.py develop
+    $ uv sync --extra test --extra dev --extra docs
 
 4. Create a branch for local development::
 
@@ -76,15 +75,13 @@ Ready to contribute? Here's how to set up `pyjabber` for local development.
 
    Now you can make your changes locally.
 
-5. When you're done making changes, check that your changes pass flake8 and the
-   tests, including testing other Python versions with tox::
+5. When you're done making changes, check that your changes pass ruff and the
+   tests (``make test-all`` runs them on every Python version with tox), and
+   that the documentation builds without warnings::
 
     $ make lint
     $ make test
-    Or
-    $ make test-all
-
-   To get flake8 and tox, just pip install them into your virtualenv.
+    $ make docs
 
 6. Commit your changes and push your branch to GitHub::
 
@@ -103,30 +100,30 @@ Before you submit a pull request, check that it meets these guidelines:
 2. If the pull request adds functionality, the docs should be updated. Put
    your new functionality into a function with a docstring, and add the
    feature to the list in README.rst.
-3. The pull request should work for Python 3.5, 3.6, 3.7 and 3.8, and for PyPy. Check
-   https://travis-ci.com/dinothor/pyjabber/pull_requests
-   and make sure that the tests pass for all supported Python versions.
+3. The pull request should work for Python 3.10 to 3.14, on Linux, macOS and
+   Windows. Check the GitHub Actions checks of the pull request and make sure
+   that the tests pass for all supported Python versions.
 
 Tips
 ----
 
 To run a subset of tests::
 
-
-    $ python -m unittest tests.test_pyjabber
+    $ uv run pytest test/s2s
 
 Deploying
 ---------
 
 A reminder for the maintainers on how to deploy.
 Make sure all your changes are committed (including an entry in HISTORY.rst).
-Then run::
+Then set the new version in ``pyjabber/__init__.py``, tag it and push the
+tag::
 
-$ bump2version patch # possible: major / minor / patch
-$ git push
-$ git push --tags
+    $ git tag v0.5.0
+    $ git push --tags
 
-Travis will then deploy to PyPI if tests pass.
+GitHub Actions then publishes the package to PyPI and the documentation to
+GitHub Pages.
 
 Code of Conduct
 ---------------

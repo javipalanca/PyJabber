@@ -1,11 +1,13 @@
 from typing import Callable, Dict
 from xml.etree import ElementTree as ET
 
+import loguru
+
 from pyjabber import AppConfig
 from pyjabber.plugins.xep_0004.field import FieldRequest, FieldTypes
 from pyjabber.plugins.xep_0004.xep_0004 import FormType, generate_form
 from pyjabber.plugins.xep_0030.utils import iq_skeleton, server_info, server_items
-from pyjabber.plugins.xep_0060.xep_0060 import NodeAttrib, PubSub
+from pyjabber.plugins.xep_0060.xep_0060 import PubSub
 from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.JID import JID
 from pyjabber.utils import Singleton
@@ -48,14 +50,20 @@ class Disco(metaclass=Singleton):
         if len(element) != 1:
             return SE.invalid_xml()
 
-        if element.find("{http://jabber.org/protocol/disco#info}query") is not None:
-            return await self._handlers["info"](jid, element)
+        try:
+            if element.find("{http://jabber.org/protocol/disco#info}query") is not None:
+                return await self._handlers["info"](jid, element)
 
-        elif element.find("{http://jabber.org/protocol/disco#items}query") is not None:
-            return await self._handlers["items"](jid, element)
+            elif (
+                element.find("{http://jabber.org/protocol/disco#items}query")
+                is not None
+            ):
+                return await self._handlers["items"](jid, element)
 
-        else:
-            return SE.bad_request()
+            else:
+                return SE.bad_request()
+        except Exception as e:
+            loguru.logger.error(e)
 
     async def handle_info(self, _, element: ET.Element):
         to = element.attrib.get("to")
@@ -67,12 +75,14 @@ class Disco(metaclass=Singleton):
             node = query.attrib.get("node")
 
             if node:
-                info = self._pubsub.discover_info(node)
+                info = await self._pubsub.discover_info(node)
+                if info is None:
+                    return SE.item_not_found()
 
                 ET.SubElement(
                     query_res,
                     "{http://jabber.org/protocol/disco#info}identity",
-                    attrib={"category": "pubsub", "type": info[-1]},
+                    attrib={"category": "pubsub", "type": info["type"] or "leaf"},
                 )
                 return ET.tostring(iq_res)
 
@@ -127,24 +137,21 @@ class Disco(metaclass=Singleton):
         else:
             return server_info(element)
 
-    def handle_items(self, _, element: ET.Element):
+    async def handle_items(self, _, element: ET.Element):
         to = element.attrib.get("to")
 
         if self._pubsub_jid and to == self._pubsub_jid:
             # query = element.find('{http://jabber.org/protocol/disco#items}query')
             # node = query.attrib.get('node')
-            items = self._pubsub.discover_items()
+            items = await self._pubsub.discover_items()
 
             iq_res, query = iq_skeleton(element, "items")
             for n in items:
+                attrib = {"jid": self._pubsub_jid, "node": n["node"]}
+                if n.get("name"):
+                    attrib["name"] = n["name"]
                 ET.SubElement(
-                    query,
-                    "{http://jabber.org/protocol/disco#items}item",
-                    attrib={
-                        "jid": self._pubsub_jid,
-                        "node": n[NodeAttrib.NODE.value],
-                        "name": n[NodeAttrib.NAME.value],
-                    },
+                    query, "{http://jabber.org/protocol/disco#items}item", attrib=attrib
                 )
             return ET.tostring(iq_res)
 

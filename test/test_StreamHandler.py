@@ -1,166 +1,167 @@
-from base64 import b64encode
-from hashlib import sha256
-from unittest.mock import MagicMock, Mock, patch
+"""Client stream negotiation: STARTTLS, SASL and resource binding (RFC 6120)."""
+
+from unittest.mock import AsyncMock, MagicMock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from pyjabber.stream.JID import JID
 from pyjabber.stream.negotiators.StreamNegotiator import Signal, Stage, StreamNegotiator
-from pyjabber.utils import ClarkNotation as CN
+
+MODULE = "pyjabber.stream.negotiators.StreamNegotiator"
+STREAM = "{http://etherx.jabber.org/streams}stream"
+PEER = ("127.0.0.1", 5000)
+BIND = "{urn:ietf:params:xml:ns:xmpp-bind}"
 
 
 @pytest.fixture
 def setup():
-    with patch("pyjabber.stream.StreamHandler.metadata") as mock_meta_sh:
-        with patch("pyjabber.features.SASLFeature.metadata") as mock_meta_sasl:
-            transport = Mock()
-            starttls = Mock()
-            mock_meta_sh.HOST = "localhost"
-            mock_meta_sasl.HOST = "localhost"
-            mock_protocol = MagicMock()
-            mock_protocol.from_claim = None
-            yield StreamNegotiator(transport, starttls, mock_protocol)
+    with (
+        patch(f"{MODULE}.AppConfig") as mock_config,
+        patch(f"{MODULE}.ConnectionManager", return_value=AsyncMock()),
+        patch(f"{MODULE}.StreamFeature"),
+    ):
+        mock_config.app_config.host = "localhost"
+        mock_config.app_config.plugins = ["jabber:iq:register"]
+        transport = MagicMock()
+        transport.get_extra_info.return_value = PEER
+        protocol = MagicMock()
+        parser = MagicMock()
+        handler = MagicMock()
+        yield StreamNegotiator(transport, protocol, parser, handler)
 
 
-def test_stage_enum():
-    assert Stage.CONNECTED.value == 0
-    assert Stage.OPENED.value == 1
-    assert Stage.SSL.value == 2
-    assert Stage.SASL.value == 3
-    assert Stage.AUTH.value == 4
-    assert Stage.BIND.value == 5
-    assert Stage.READY.value == 6
+def stream_header():
+    return ET.Element(STREAM, attrib={"to": "localhost", "version": "1.0"})
 
 
-def test_signal_enum():
-    assert Signal.RESET.value == 0
-    assert Signal.CLEAR.value == 1
-    assert Signal.DONE.value == 2
-    assert Signal.FORCE_CLOSE.value == 3
+def written(negotiator):
+    return [c.args[0] for c in negotiator._transport.write.call_args_list]
 
 
-def test_stream_handler_initialization(setup):
-    handler = setup
+def test_stream_negotiator_initialization(setup):
+    negotiator = setup
 
-    assert handler._transport is not None
-    assert handler._starttls is not None
-    assert handler._stage == Stage.CONNECTED
-
-
-def test_stream_handler_transport_property(setup):
-    handler = setup
-
-    new_transport = Mock()
-    handler.transport = new_transport
-
-    assert handler.transport == new_transport
+    assert negotiator._peer == PEER
+    assert negotiator._ibr_feature is True
+    assert negotiator._sasl is None
+    assert negotiator._stage == Stage.CONNECTED
 
 
-def test_handle_open_stream_connected(setup):
-    handler = setup
+async def test_open_stream_offers_starttls(setup):
+    negotiator = setup
 
-    handler.handle_open_stream()
+    await negotiator.handle_open_stream(stream_header())
 
-    assert handler._stage == Stage.OPENED
-    handler._transport.write.assert_called_once()
-
-
-def test_handle_open_stream_opened(setup):
-    handler = setup
-    handler._stage = Stage.OPENED
-
-    elem = ET.Element("starttls")
-    result = handler.handle_open_stream(elem)
-
-    assert handler._stage == Stage.SSL
-    assert result == Signal.RESET
-    handler._transport.write.assert_called_once()
-    handler._starttls.assert_called_once()
+    assert negotiator._stage == Stage.OPENED
+    negotiator._stream_feature.reset.assert_called_once()
+    negotiator._stream_feature.register.assert_called_once()
+    header, features = written(negotiator)
+    assert header.startswith(b"<stream:stream")
+    assert features is negotiator._stream_feature.to_bytes.return_value
 
 
-def test_handle_open_stream_ssl(setup):
-    handler = setup
-    handler._stage = Stage.SSL
+async def test_starttls_upgrades_the_transport(setup):
+    negotiator = setup
+    negotiator._stage = Stage.OPENED
+    old_transport = negotiator._transport
+    new_transport = MagicMock()
+    loop = MagicMock()
+    loop.start_tls = AsyncMock(return_value=new_transport)
 
-    handler.handle_open_stream()
-
-    assert handler._stage == Stage.SASL
-    handler._transport.write.assert_called_once()
-
-
-def test_handle_open_stream_sasl_continue(setup):
-    handler = setup
-    handler._stage = Stage.SASL
-
-    password = b"password"
-    keyhash = sha256(password).hexdigest()
-
-    elem = ET.Element("{urn:ietf:params:xml:ns:xmpp-sasl}auth")
-    auth_text = b64encode(b"\x00username\x00password").decode("ascii")
-    elem.text = auth_text
-
-    with patch("pyjabber.stream.StreamHandler.SASL") as mock_sasl:
-        mock_sasl.return_value.feed.return_value = (
-            Signal.RESET,
-            b"<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>",
+    with patch(f"{MODULE}.asyncio.get_running_loop", return_value=loop):
+        result = await negotiator.handle_open_stream(
+            ET.Element("{urn:ietf:params:xml:ns:xmpp-tls}starttls")
         )
-        handler.handle_open_stream(elem)
 
-    assert handler._stage == Stage.AUTH
-    expected_response = b"<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>"
-    handler._transport.write.assert_called_once_with(expected_response)
-
-
-def test_handle_open_stream_auth(setup):
-    handler = setup
-    handler._stage = Stage.AUTH
-
-    handler.handle_open_stream()
-
-    assert handler._stage == Stage.BIND
-    handler._transport.write.assert_called_once()
-
-
-def test_handle_open_stream_bind(monkeypatch, setup):
-    handler = setup
-    handler._stage = Stage.BIND
-
-    iq_elem = ET.Element("iq", attrib={"type": "set", "id": "123"})
-    bind_elem = ET.SubElement(
-        iq_elem, CN.clark_from_tuple(("urn:ietf:params:xml:ns:xmpp-bind", "bind"))
-    )
-    res_elem = ET.SubElement(
-        bind_elem, CN.clark_from_tuple(("urn:ietf:params:xml:ns:xmpp-bind", "resource"))
-    )
-    res_elem.text = "resource_id"
-
-    connections = Mock()
-    handler._connection_manager = connections
-    jid = JID("user@localhost")
-    connections.get_jid.return_value = jid
-
-    clark_notation_bind = CN.clark_from_tuple(
-        ("urn:ietf:params:xml:ns:xmpp-bind", "bind")
-    )
-    bind_elem_found = iq_elem.find(clark_notation_bind)
-    assert bind_elem_found is not None, (
-        f"bind_elem_found should not be None, got {bind_elem_found}"
+    assert result == Signal.RESET
+    assert negotiator._stage == Stage.SSL
+    assert b"proceed" in old_transport.write.call_args.args[0]
+    assert negotiator._transport is new_transport
+    assert negotiator._parser.transport is new_transport
+    negotiator._parser.reset_stack.assert_called_once()
+    negotiator._connection_manager.update_transport_peer.assert_awaited_once_with(
+        new_transport, PEER
     )
 
-    result = handler.handle_open_stream(iq_elem)
+
+async def test_anything_but_starttls_is_not_authorized(setup):
+    negotiator = setup
+    negotiator._stage = Stage.OPENED
+    transport = negotiator._transport
+
+    await negotiator.handle_open_stream(ET.Element("{jabber:client}iq"))
+
+    assert b"not-authorized" in transport.write.call_args.args[0]
+    negotiator._connection_manager.close.assert_awaited_once_with(PEER)
+    assert negotiator._stage == Stage.OPENED
+
+
+async def test_stream_after_tls_offers_registration_and_sasl(setup):
+    negotiator = setup
+    negotiator._stage = Stage.SSL
+
+    await negotiator.handle_open_stream(stream_header())
+
+    assert negotiator._stage == Stage.SASL
+    assert negotiator._stream_feature.register.call_count == 2  # IBR + SASL
+    assert len(written(negotiator)) == 2
+
+
+async def test_successful_sasl_moves_to_auth(setup):
+    negotiator = setup
+    negotiator._stage = Stage.SASL
+
+    with patch(f"{MODULE}.SASL") as mock_sasl:
+        mock_sasl.return_value.feed = AsyncMock(side_effect=[None, Stage.AUTH])
+        auth = ET.Element("{urn:ietf:params:xml:ns:xmpp-sasl}auth")
+        await negotiator.handle_open_stream(auth)
+        assert negotiator._stage == Stage.SASL
+        await negotiator.handle_open_stream(auth)
+
+    assert negotiator._stage == Stage.AUTH
+    mock_sasl.assert_called_once()  # one SASL negotiation per stream
+
+
+async def test_stream_after_auth_offers_resource_binding(setup):
+    negotiator = setup
+    negotiator._stage = Stage.AUTH
+
+    await negotiator.handle_open_stream(stream_header())
+
+    assert negotiator._stage == Stage.BIND
+    negotiator._stream_feature.register.assert_called_once()
+
+
+async def test_resource_bind(setup):
+    negotiator = setup
+    negotiator._stage = Stage.BIND
+    negotiator._connection_manager.get_jid.return_value = JID("user@localhost")
+
+    iq = ET.fromstring(
+        "<iq xmlns='jabber:client' type='set' id='123'>"
+        "<bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>r</resource></bind>"
+        "</iq>"
+    )
+    result = await negotiator.handle_open_stream(iq)
 
     assert result == Signal.DONE
-    handler._transport.write.assert_called_once()
-
-    connections.get_jid.assert_called_once_with(
-        handler._transport.get_extra_info("peername")
+    response = ET.fromstring(written(negotiator)[0])
+    assert response.attrib["id"] == "123" and response.attrib["type"] == "result"
+    bound = JID(response.find(f"{BIND}bind/{BIND}jid").text)
+    assert bound.bare() == "user@localhost" and bound.resource
+    negotiator._connection_manager.set_jid.assert_awaited_once_with(
+        PEER, bound, negotiator._transport
     )
-    connections.set_jid.assert_called_once_with(
-        handler._transport.get_extra_info("peername"), jid, handler._transport
+
+
+async def test_resource_bind_rejects_other_stanzas(setup):
+    negotiator = setup
+    negotiator._stage = Stage.BIND
+
+    await negotiator.handle_open_stream(
+        ET.fromstring("<iq xmlns='jabber:client' type='get' id='1'/>")
     )
 
-
-# Ejecutar los tests con pytest
-if __name__ == "__main__":
-    pytest.main()
+    assert b"not-authorized" in written(negotiator)[0]
+    negotiator._connection_manager.close.assert_awaited_once_with(PEER)

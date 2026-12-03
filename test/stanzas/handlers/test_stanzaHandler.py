@@ -1,220 +1,145 @@
+"""StanzaHandler: dispatch of client stanzas, IQ answers and message routing."""
+
+import asyncio
 import xml.etree.ElementTree as ET
-from unittest.mock import MagicMock, patch
-from xml.etree.ElementTree import Element
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyjabber.features.presence.PresenceFeature import PresenceType
-from pyjabber.stanzas.error import StanzaError as SE
 from pyjabber.stream.handlers.StanzaHandler import InternalServerError, StanzaHandler
 from pyjabber.stream.JID import JID
 
+MODULE = "pyjabber.stream.handlers.StanzaHandler"
+SENDER = JID("user@localhost/r1")
 
-@pytest.fixture(scope="function")
-def setup():
-    mock_buffer = MagicMock()
-    mock_buffer.get_extra_info.return_value = "127.0.0.1"
 
+@pytest.fixture
+def handler():
+    transport = MagicMock()
+    transport.get_extra_info.return_value = ("127.0.0.1", 5000)
     with (
-        patch(
-            "pyjabber.stream.StanzaHandler.ConnectionManager"
-        ) as MockConnectionsManager,
-        patch("pyjabber.stream.StanzaHandler.PluginManager"),
-        patch("pyjabber.stream.StanzaHandler.metadata") as mock_metadata,
-        patch("pyjabber.stream.StanzaHandler.Presence") as MockPresence,
-        patch("pyjabber.stream.StanzaHandler.logger") as mock_logger,
+        patch(f"{MODULE}.AppConfig") as mock_config,
+        patch(f"{MODULE}.ConnectionManager", return_value=AsyncMock()),
+        patch(f"{MODULE}.PluginManager") as plugin_manager,
+        patch(f"{MODULE}.Presence", return_value=AsyncMock()),
+        patch(f"{MODULE}.get_queue", side_effect=lambda _: asyncio.Queue()),
+        patch(f"{MODULE}.route_remote", new_callable=AsyncMock) as route_remote,
+        patch("pyjabber.stream.server.routing.AppConfig", mock_config),
     ):
-        MockConnectionsManager.get_jid.return_value = "user@localhost"
-        mock_AppConfig.app_config.host = "localhost"
-
-        handler = StanzaHandler(mock_buffer)
-        handler._functions = {
-            "{jabber:client}iq": MagicMock(),
-            "{jabber:client}message": MagicMock(),
-            "{jabber:client}presence": MagicMock(),
-        }
-
-        yield (
-            handler,
-            mock_buffer,
-            MockConnectionsManager,
-            MockPresence,
-            mock_logger,
-            mock_metadata.MESSAGE_QUEUE,
-        )
+        mock_config.app_config.domains = ["localhost"]
+        mock_config.app_config.host = "localhost"
+        mock_config.app_config.items = {"pubsub.$": {}}
+        mock_config.app_config.message_persistence = True
+        plugin_manager.return_value.feed = AsyncMock(return_value=None)
+        h = StanzaHandler(transport)
+        h._connections.get_jid.return_value = SENDER
+        h.route_remote = route_remote
+        yield h
 
 
-def test_feed_valid_element(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, _ = setup
-    element = Element("iq", attrib={"to": "localhost", "type": "get"})
-    element.tag = "{jabber:client}iq"
-    child = Element("query")
-    element.append(child)
-
-    handler.feed(element)
-
-    handler._functions[element.tag].assert_called_once_with(element)
+def stanza(xml):
+    return ET.fromstring(xml)
 
 
-@patch("pyjabber.stanzas.error.StanzaError.feature_not_implemented")
-def test_feed_function_key_error(mock_feature_not_implemented, setup):
-    handler, mock_buffer, mock_connections, mock_presence, logger, _ = setup
-    element = Element("unknown", attrib={"to": "localhost"})
-    element.tag = "{jabber:client}unknown"
-    child = Element("{jabber:client}query")
-    element.append(child)
-
-    try:
-        handler.feed(element)
-    except (KeyError, InternalServerError):
-        pass  # Verify the exception was raised
-    else:
-        raise AssertionError("Exception not raised")
-
-    # It shouldn't reach this part of the code
-    mock_feature_not_implemented.assert_not_called()
-    mock_buffer.write.assert_not_called()
+async def test_start_creates_the_plugin_manager_for_the_bound_jid(handler):
+    await handler.start()
+    assert handler._jid == SENDER
+    assert handler._pluginManager is not None
 
 
-def test_handleIQ(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, _ = setup
-    element = Element("iq", attrib={"to": "localhost", "type": "get"})
-    child = Element(
-        "{jabber:client}query"
-    )  # Aseguramos que tenga el namespace adecuado
-    element.append(child)
+async def test_feed_dispatches_by_tag(handler):
+    handler.handle_pre = AsyncMock()
+    handler._functions["{jabber:client}presence"] = handler.handle_pre
+    element = stanza("<presence xmlns='jabber:client'/>")
+    await handler.feed(element)
+    handler.handle_pre.assert_awaited_once_with(element)
 
-    expected_response = SE.service_unavaliable()
-
-    with patch("pyjabber.stream.StanzaHandler.PluginManager") as MockPluginManager:
-        MockPluginManager.feed.return_value = (
-            expected_response  # Simulamos la respuesta esperada
-        )
-        handler._pluginManager = MockPluginManager
-        handler.handle_iq(element)
-        mock_buffer.write.assert_called_once_with(expected_response)
+    with pytest.raises(InternalServerError):
+        await handler.feed(stanza("<unknown xmlns='jabber:client'/>"))
 
 
-def test_handleMsg_resource(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@localhost/res1"})
-    element.tag = "{jabber:client}message"
+async def test_iq_answer_is_written(handler):
+    await handler.start()
+    handler._pluginManager.feed.return_value = b"<iq type='result' id='1'/>"
+    await handler.handle_iq(stanza("<iq xmlns='jabber:client' type='get' id='1'/>"))
+    handler._transport.write.assert_called_once_with(b"<iq type='result' id='1'/>")
 
-    mock_server_buffer = MagicMock()
-    mock_connections.return_value.get_transport_online.return_value = [
-        (None, mock_server_buffer, [True])
-    ]
-
-    handler.handle_msg(element)
-
-    mock_server_buffer.write.assert_called_once_with(ET.tostring(element))
-    assert mock_queue.return_value.enqueue.called is False
+    handler._transport.write.reset_mock()
+    handler._pluginManager.feed.return_value = None
+    await handler.handle_iq(stanza("<iq xmlns='jabber:client' type='result' id='2'/>"))
+    handler._transport.write.assert_not_called()
 
 
-def test_handleMsg_no_resource_tie_priority(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@localhost"})
-    element.tag = "{jabber:client}message"
-
-    mock_server_buffer_1 = MagicMock()
-    mock_server_buffer_2 = MagicMock()
-    mock_connections.return_value.get_transport_online.side_effect = [
-        [(JID("user@localhost/res1"), mock_server_buffer_1, [True])],
-        [(JID("user@localhost/res2"), mock_server_buffer_2, [True])],
-    ]
-
-    mock_presence.return_value.most_priority.return_value = [("res1", 10), ("res2", 10)]
-
-    handler.handle_msg(element)
-
-    mock_server_buffer_1.write.assert_called_once_with(ET.tostring(element))
-    mock_server_buffer_2.write.assert_called_once_with(ET.tostring(element))
-    assert mock_queue.return_value.enqueue.called is False
-
-
-def test_handleMsg_enqueue_resource(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@localhost/res1"})
-    element.tag = "{jabber:client}message"
-
-    mock_connections.return_value.get_transport_online.return_value = []
-    mock_presence.return_value.most_priority.return_value = []
-
-    handler.handle_msg(element)
-
-    args = mock_queue.put_nowait.call_args.args[0]
-    assert args[0] == "MESSAGE"
-    assert args[1] == JID("user@localhost/res1")
-    assert args[2] == ET.tostring(element)
-
-
-def test_handleMsg_bare(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@localhost"})
-    element.tag = "{jabber:client}message"
-
-    buffer_mock_1 = MagicMock()
-    buffer_mock_2 = MagicMock()
-
-    mock_connections.return_value.get_transport_online.side_effect = [
-        [(MagicMock(), buffer_mock_1, [True])],
-        [(MagicMock(), buffer_mock_2, [True])],
-    ]
-    mock_presence.return_value.most_priority.return_value = [
-        ("res1", PresenceType.AVAILABLE, None, None, None),
-        ("res2", PresenceType.AVAILABLE, None, None, None),
-    ]
-
-    handler.handle_msg(element)
-
-    mock_queue.put_nowait.assert_not_called()
+async def test_bare_plugin_errors_are_sent_inside_an_iq_error(handler):
+    await handler.start()
+    handler._pluginManager.feed.return_value = (
+        b"<error type='cancel'><item-not-found "
+        b"xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>"
+    )
+    await handler.handle_iq(
+        stanza("<iq xmlns='jabber:client' type='get' id='7' to='pubsub.localhost'/>")
+    )
+    iq = ET.fromstring(handler._transport.write.call_args.args[0])
+    assert iq.tag == "iq"
+    assert iq.attrib == {
+        "type": "error",
+        "id": "7",
+        "from": "pubsub.localhost",
+        "to": str(SENDER),
+    }
     assert (
-        str(mock_presence.return_value.most_priority.call_args[0][0])
-        == "user@localhost"
-    )
-    con_calls = mock_connections.return_value.get_transport_online.call_args_list
-    assert str(con_calls[0][0][0]) == "user@localhost/res1"
-    assert str(con_calls[1][0][0]) == "user@localhost/res2"
-    buffer_mock_1.write.assert_called_with(ET.tostring(element))
-    buffer_mock_2.write.assert_called_with(ET.tostring(element))
-
-
-def test_handleMsg_remote_user(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@remote.com"})
-    element.tag = "{jabber:client}message"
-
-    buffer_mock = MagicMock()
-    mock_connections.return_value.get_server_buffer.return_value = buffer_mock
-
-    handler.handle_msg(element)
-
-    mock_connections.return_value.get_server_buffer.assert_called_with(
-        host="remote.com"
-    )
-    buffer_mock.write.assert_called_with(ET.tostring(element))
-    mock_queue.put_nowait.assert_not_called()
-
-
-def test_handleMsg_remote_user_queue(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, mock_queue = setup
-    element = Element("message", attrib={"to": "user@remote.com"})
-    element.tag = "{jabber:client}message"
-    mock_connections.return_value.get_server_buffer.return_value = None
-
-    handler.handle_msg(element)
-
-    mock_connections.return_value.get_server_buffer.assert_called_with(
-        host="remote.com"
-    )
-    mock_queue.put_nowait.assert_called_with(
-        ("MESSAGE", "remote.com", ET.tostring(element))
+        iq.find("error/{urn:ietf:params:xml:ns:xmpp-stanzas}item-not-found") is not None
     )
 
 
-def test_handlePre(setup):
-    handler, mock_buffer, mock_connections, mock_presence, _, _ = setup
-    element = Element("presence", attrib={"to": "localhost"})
-    mock_presence.return_value.feed.return_value = "response"
-    handler.handle_pre(element)
-    mock_buffer.write.assert_called_once_with("response")
+async def test_message_from_is_stamped_by_the_server(handler):
+    await handler.start()
+    handler.deliver_local_message = AsyncMock()
+    element = stanza(
+        "<message xmlns='jabber:client' to='friend@localhost' from='admin@localhost'/>"
+    )
+    await handler.handle_msg(element)
+    assert element.attrib["from"] == str(SENDER)  # no spoofing
+    handler.deliver_local_message.assert_awaited_once_with(
+        JID("friend@localhost"), element
+    )
+
+
+async def test_message_without_to_goes_to_the_own_account(handler):
+    await handler.start()
+    handler.deliver_local_message = AsyncMock()
+    await handler.handle_msg(stanza("<message xmlns='jabber:client'/>"))
+    jid, _ = handler.deliver_local_message.await_args.args
+    assert jid == JID("user@localhost")
+
+
+async def test_message_to_a_remote_server_is_routed_through_s2s(handler):
+    await handler.start()
+    element = stanza(
+        "<message xmlns='jabber:client' to='friend@remote.org' from='x@y'>"
+        "<body>hi</body></message>"
+    )
+    await handler.handle_msg(element)
+    handler.route_remote.assert_awaited_once_with(element)
+    assert element.attrib["from"] == str(SENDER)  # stamped before leaving
+
+
+async def test_iq_to_a_remote_entity_is_routed_through_s2s(handler):
+    await handler.start()
+    element = stanza(
+        "<iq xmlns='jabber:client' type='get' id='1' to='remote.org'>"
+        "<ping xmlns='urn:xmpp:ping'/></iq>"
+    )
+    await handler.handle_iq(element)
+    handler.route_remote.assert_awaited_once_with(element)
+    assert element.attrib["from"] == str(SENDER)
+    handler._pluginManager.feed.assert_not_awaited()
+
+
+async def test_presence_answer_is_written(handler):
+    await handler.start()
+    handler._presenceManager.feed.return_value = b"<presence type='unsubscribe'/>"
+    element = stanza("<presence xmlns='jabber:client' type='subscribed' to='a@b'/>")
+    await handler.handle_pre(element)
+    handler._presenceManager.feed.assert_awaited_once_with(SENDER, element)
+    handler._transport.write.assert_called_once_with(b"<presence type='unsubscribe'/>")

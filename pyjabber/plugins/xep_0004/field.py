@@ -65,7 +65,8 @@ class FieldRequest:
             FieldTypes.LIST_MULTI.value,
         ]:
             raise ValueError(
-                "Options is only available with FieldType of [LIST-SINGLE, LIST-MULTIPLE]"
+                "Options is only available with FieldType of "
+                "[LIST-SINGLE, LIST-MULTIPLE]"
             )
 
         if options is not None and values is not None:

@@ -9,6 +9,13 @@ from pyjabber.stream.negotiators.StreamNegotiator import StreamNegotiator
 from pyjabber.stream.QueueBridge import QueueBridge
 from pyjabber.utils import ClarkNotation as CN
 
+STREAM_NS = "http://etherx.jabber.org/streams"
+STREAM_ELEMENT = (STREAM_NS, "stream")
+
+
+class NotWellFormedStream(Exception):
+    """The peer sent XML that does not fit in an XMPP stream (RFC 6120 §4.9.3.13)."""
+
 
 class XMLParser(ContentHandler):
     """
@@ -29,6 +36,13 @@ class XMLParser(ContentHandler):
     ):
         super().__init__()
         self._stack = []
+        # Set when the peer closes its stream (RFC 6120 §4.4: nothing after the
+        # closing tag is processed). The same expat parser is reused across stream
+        # restarts (STARTTLS, SASL), so for expat a restarted <stream:stream> is
+        # nested in the first one and the document is still open after the peer
+        # closes its stream: without this flag, data following </stream:stream>
+        # in the same chunk reached the handlers.
+        self._closed = False
 
         self._transport = transport
         self._protocol = protocol
@@ -50,6 +64,9 @@ class XMLParser(ContentHandler):
         self._transport = transport
 
     def startElementNS(self, name, qname, attrs):
+        if self._closed:
+            return
+
         if self._stack:  # "<stream:stream>" tag already present in the data stack
             elem = ET.Element(
                 CN.clark_from_tuple(name),
@@ -59,7 +76,7 @@ class XMLParser(ContentHandler):
             )
             self._stack.append(elem)
 
-        elif name[1] == "stream" and name[0] == "http://etherx.jabber.org/streams":
+        elif name == STREAM_ELEMENT:
             elem = ET.Element(
                 CN.clark_from_tuple(name),
                 attrib={
@@ -71,22 +88,31 @@ class XMLParser(ContentHandler):
             self._stream_negotiator.put(elem)
 
         else:
-            raise Exception()
+            raise NotWellFormedStream(
+                f"<{CN.clark_from_tuple(name)}> received outside an open stream"
+            )
 
     def endElementNS(self, name, qname):
-        if "stream" in name:
-            self._connection_manager.close(self._peer)
+        if self._closed:
+            return
+
+        if name == STREAM_ELEMENT:
+            self._closed = True
+            self._close_stream()
             self._stack.clear()
             return
 
         if not self._stack:
-            raise Exception()
+            raise NotWellFormedStream(
+                f"</{CN.clark_from_tuple(name)}> received outside an open stream"
+            )
 
         elem = self._stack.pop()
 
         if elem.tag != CN.clark_from_tuple(name):
-            # INVALID STANZA/MESSAGE
-            raise Exception()
+            raise NotWellFormedStream(
+                f"</{CN.clark_from_tuple(name)}> does not close <{elem.tag}>"
+            )
 
         if self._stack[-1].tag != "{http://etherx.jabber.org/streams}stream":
             self._stack[-1].append(elem)
@@ -95,8 +121,14 @@ class XMLParser(ContentHandler):
             self._stream_negotiator.put(elem)
 
     def characters(self, content: str) -> None:
+        if self._closed:
+            return
+
         if not self._stack:
-            raise Exception()
+            if content.strip():
+                raise NotWellFormedStream("text received outside an open stream")
+            # whitespace between streams (e.g. a keepalive right after a restart)
+            return
 
         elem = self._stack[-1]
         if len(elem) != 0:
@@ -105,6 +137,10 @@ class XMLParser(ContentHandler):
 
         else:
             elem.text = (elem.text or "") + content
+
+    def _close_stream(self) -> None:
+        """The peer closed its stream: close ours and the connection."""
+        asyncio.create_task(self._connection_manager.close(self._peer))
 
     def reset_stack(self) -> None:
         self._stack.clear()

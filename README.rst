@@ -1,5 +1,5 @@
 .. meta::
-   :canonical: https://github.com/DinoThor/PyJabber
+   :canonical: https://github.com/javipalanca/PyJabber
 
 ===================================
 PyJabber: The Python XMPP Server
@@ -7,149 +7,165 @@ PyJabber: The Python XMPP Server
 
 .. image:: https://img.shields.io/pypi/v/pyjabber.svg
         :target: https://pypi.org/project/pyjabber/
+        :alt: PyPI version
 
-.. image:: https://img.shields.io/badge/python-3.9%20%7C%203.10%20%7C%203.11%20%7C%203.12-blue
-        :alt: Python 3.8 to 3.12
+.. image:: https://img.shields.io/pypi/pyversions/pyjabber
+        :target: https://pypi.org/project/pyjabber/
+        :alt: Python versions
 
-.. image:: https://img.shields.io/github/actions/workflow/status/dinothor/pyjabber/python-app.yml
-        :target: https://github.com/DinoThor/PyJabber/actions
-        :alt: Build Status
+.. image:: https://img.shields.io/github/actions/workflow/status/javipalanca/PyJabber/python-app.yml?branch=develop
+        :target: https://github.com/javipalanca/PyJabber/actions/workflows/python-app.yml
+        :alt: Build status
 
-.. image:: https://coveralls.io/repos/github/DinoThor/PyJabber/badge.svg?branch=master
-        :target: https://coveralls.io/github/DinoThor/PyJabber?branch=master
-        :alt: Coverage Status
+.. image:: https://codecov.io/gh/javipalanca/PyJabber/branch/develop/graph/badge.svg
+        :target: https://codecov.io/gh/javipalanca/PyJabber
+        :alt: Coverage
 
-.. image:: https://tokei.rs/b1/github/dinothor/pyjabber
-        :alt: Code lines counter
-
-.. image:: https://readthedocs.org/projects/pyjabber/badge/?version=latest
-        :target: https://pyjabber.readthedocs.io/en/latest/?version=latest
-        :alt: Documentation Status
-
-.. image:: https://img.shields.io/pypi/dm/pyjabber
-        :target: https://www.pepy.tech/projects/pyjabber
-        :alt: Monthly downloads
+.. image:: https://img.shields.io/github/actions/workflow/status/javipalanca/PyJabber/docs.yml?label=docs
+        :target: https://javipalanca.github.io/PyJabber/
+        :alt: Documentation
 
 .. image:: https://img.shields.io/pepy/dt/pyjabber
         :target: https://www.pepy.tech/projects/pyjabber
         :alt: Total downloads
 
-
-
 |
-| **PyJabber** is an asyncio server for Jabber/XMPP entirely written in Python, with minimal reliance on external libraries.
-| It strives to provide a simple, lightweight, and comprehensible codebase, featuring a modular structure.
-| While initially designed to fulfill the requirements of the multi-agent system `SPADE <https://github.com/javipalanca/spade>`_, it can be easily customized to suit any other purpose.
-|
+
+**PyJabber** is an XMPP (Jabber) server written in Python on top of ``asyncio``.
+It aims at a small, readable and modular codebase that is easy to run, embed and
+extend.
+
+It was created to serve the `SPADE <https://github.com/javipalanca/spade>`_
+multi-agent platform, but it is a general purpose XMPP server: clients, presence and
+rosters, publish-subscribe, file upload, and federation with other XMPP servers.
 
 * Free software: MIT license
-* Documentation: https://pyjabber.readthedocs.io.
+* Documentation: https://javipalanca.github.io/PyJabber/
+* Python 3.10 to 3.14, on Linux, macOS and Windows
 
 ------------
 Installation
 ------------
-.. code-block::
 
-        pip install pyjabber
+.. code-block:: console
+
+    $ pip install pyjabber
 
 -----------
 Quick start
 -----------
 
-Python program
---------------
+From the command line
+---------------------
 
-The process of starting the server returns a coroutine, leaving it to the user to set up the required environment. The simplest approach is to use the ``asyncio.run`` function.
+.. code-block:: console
 
-.. code-block:: python
+    $ pyjabber --host example.com
 
-    from pyjabber.server import Server
+.. code-block:: text
 
-    my_server = Server()
-    asyncio.run(my_server.start())
+    INFO: Certificates in ~/.local/share/pyjabber/certs (clients that check the certificate of the server must trust ca_cert.pem)
+    INFO: Starting protocols...
+    INFO: Serving admin webpage on http://localhost:9090
+    INFO: Client domain => example.com
+    INFO: Server is listening clients on [('127.0.0.1', 5222)]
+    INFO: Server is listening servers on [('127.0.0.1', 5269)]
+    SUCCESS: Server started...
 
-This allows PyJabber to be treated as a regular task and integrated seamlessly into an asynchronous application.
+``pyjabber --help`` lists all the options: ports, database, certificates,
+federation...
+
+From Python
+-----------
+
+``Server.start()`` is a coroutine, so the server can run on its own or as one more
+task of an asyncio application:
 
 .. code-block:: python
 
     import asyncio
-    from pyjabber.server import Server
 
-    async def counter():
-      while True:
-        await asyncio.sleep(1)
-        print(f"Hello World")
+    from pyjabber import Parameters, Server
 
-    async def launch():
-      my_server = Server()
-      await asyncio.gather(my_server.start(), counter())
+    server = Server(Parameters(host="example.com", database_in_memory=True))
+    asyncio.run(server.start())
 
-    asyncio.run(launch())
+.. code-block:: python
 
-CLI
----
-The CLI launcher is the fastest way to start using the server.
+    async def main():
+        server = Server(Parameters(host="example.com"))
+        await asyncio.gather(server.start(), my_other_task())
 
-.. code-block::
+    asyncio.run(main())
 
-
-        $ pyjabber
-
-
-.. code-block::
-
-        2024-12-18 09:03:22.880 - INFO: Starting server...
-        2024-12-18 09:03:22.881 - INFO: Client domain => localhost
-        2024-12-18 09:03:22.881 - INFO: Server is listening clients on [('127.0.0.1', 5222), ('158.42.155.44', 5222)]
-        2024-12-18 09:03:22.881 - INFO: Serving admin webpage on http://localhost:9090
-        2024-12-18 09:03:22.881 - INFO: Server is listening servers on [('0.0.0.0', 5269)]
-        2024-12-18 09:03:22.881 - INFO: Server started...
-
-
+--------
 Features
 --------
 
 .. list-table::
-   :widths: 25 25 50
+   :widths: 25 75
    :header-rows: 1
 
-   * -
-     - Status
+   * - Feature
      - Description
    * - TLS
-     - Implemented
-     - v1.3. Localhost certificate included
-   * - SASL
-     - Implemented
-     - PLAIN, EXTERNAL (s2s)
-   * - Roster
-     - Implemented
-     - CRUD avaliable
-   * - Presence
-     - Implemented (local bound)
-     - Subscribe, Unsubscribed, Initial presence and Unavailable
+     - STARTTLS (TLS 1.2 and 1.3). A local CA and the host certificate are
+       generated on the first start, or use your own (``--cert``/``--key``)
+   * - Authentication
+     - SASL PLAIN for clients, SASL EXTERNAL for servers. Users stored with bcrypt
+   * - Roster and presence
+     - Contacts, subscriptions, initial and directed presence, presence broadcast
+       and probes, also with contacts of other servers (RFC 6121)
+   * - Offline messages
+     - Messages to offline users are kept and delivered when they log in
+       (``--message_persistence``)
+   * - Federation
+     - Server-to-server connections with certificates (SASL EXTERNAL) or Server
+       Dialback, remote servers found through DNS SRV records or static routes.
+       See `Certificates and federation
+       <https://javipalanca.github.io/PyJabber/federation.html>`_
+   * - Admin panel
+     - Web page to manage users, on port 9090 (no authentication: keep it in a
+       trusted network)
+   * - Storage
+     - SQLite (file or in memory) through SQLAlchemy, with Alembic migrations
 
-Plugins
--------
+XEPs
+----
+
 .. list-table::
-   :widths: 25 25 50
+   :widths: 25 75
    :header-rows: 1
 
-   * -
-     - Status
+   * - XEP
      - Description
    * - `XEP-0004 <https://xmpp.org/extensions/xep-0004.html>`_
-     - IMPLEMENTED
-     - Dataforms
+     - Data Forms
+   * - `XEP-0009 <https://xmpp.org/extensions/xep-0009.html>`_
+     - Jabber-RPC
    * - `XEP-0030 <https://xmpp.org/extensions/xep-0030.html>`_
-     - IMPLEMENTED
      - Service Discovery
-   * - `XEP-0060 <https://xmpp.org/extensions/xep-0077.html>`_
-     - IMPLEMENTED
-     - Pubsub
+   * - `XEP-0060 <https://xmpp.org/extensions/xep-0060.html>`_
+     - Publish-Subscribe
    * - `XEP-0077 <https://xmpp.org/extensions/xep-0077.html>`_
-     - IMPLEMENTED
-     - In Band Registration
+     - In-Band Registration
+   * - `XEP-0160 <https://xmpp.org/extensions/xep-0160.html>`_
+     - Best Practices for Handling Offline Messages
+   * - `XEP-0178 <https://xmpp.org/extensions/xep-0178.html>`_
+     - Best Practices for Use of SASL EXTERNAL with Certificates
+   * - `XEP-0185 <https://xmpp.org/extensions/xep-0185.html>`_
+     - Dialback Key Generation and Validation
    * - `XEP-0199 <https://xmpp.org/extensions/xep-0199.html>`_
-     - IMPLEMENTED
-     - Ping
+     - XMPP Ping
+   * - `XEP-0220 <https://xmpp.org/extensions/xep-0220.html>`_
+     - Server Dialback (``--s2s_dialback``)
+   * - `XEP-0363 <https://xmpp.org/extensions/xep-0363.html>`_
+     - HTTP File Upload
+
+-------
+Credits
+-------
+
+* Aarón Raya López (author)
+* Javi Palanca (maintainer)
+* Manel Soler Sanz (contributor)

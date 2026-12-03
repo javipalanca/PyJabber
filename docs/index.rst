@@ -1,95 +1,76 @@
 PyJabber
 ########
 
-PyJabber is an :ref:`MIT licensed <license>` XMPP server for Python 3.8+,
+PyJabber is an :ref:`MIT licensed <license>` XMPP (Jabber) server written in
+Python on top of ``asyncio``, for Python 3.10 to 3.14.
 
-PyJabber is built upon three core principles:
+PyJabber is built upon three principles:
 
-**Low number of dependencies**
-    PyJabber strikes to use a minimal number of external packages, using the
-    included in the vanilla Python distro, Use well-established packages that
-    have extensive documented and an active user community.
+**A small, readable codebase**
+    Few dependencies, all of them well-established packages, and code that is
+    easy to follow and to change.
 
-**Decoupled plugins architecture**
-    XMPP's modular architecture relies on **XEPs (XMPP Extension Protocols)**,
-    which extend its functionality in a flexible and decoupled way.
-    Each XEP defines a specific feature, enabling interoperability and evolution
-    without affecting the core protocol.
-
-    Following this structure, PyJabber organized the plugins the same way, making
-    easy to expand the functionality of the server without affecting any other part
-    of the library. This encourages developers to collaborate with the project
+**Decoupled plugins**
+    XMPP grows through XEPs (XMPP Extension Protocols), each one an independent
+    feature. PyJabber organises its plugins the same way, so the server can be
+    extended without touching the rest of it.
 
 **Asyncio based**
-    "PyJabber employs the single-threaded asynchronous paradigm to maximize performance
-    in I/O operations and handle large volumes of simultaneous connections. Additionally,
-    its coroutine-based execution allows seamless integration with other programs to create
-    powerful network services."
+    A single-threaded event loop handles many simultaneous connections, and the
+    server is a coroutine that can run inside any other asyncio application.
+
+It was created to serve the `SPADE <https://github.com/javipalanca/spade>`_
+multi-agent platform, but it is a general purpose XMPP server.
 
 
 Quick start
 -----------
-Starting the server from code is as straightforward as:
+
+.. code-block:: console
+
+    $ pip install pyjabber
+    $ pyjabber --host example.com
+
+or from Python:
 
 .. code-block:: python
 
-    from pyjabber import Server
+    import asyncio
 
-    my_server = Server()
-    asyncio.run(my_server.start())
+    from pyjabber import Parameters, Server
 
-PyJabber is also intended to be launched with his parameterizable CLI
+    server = Server(Parameters(host="example.com"))
+    asyncio.run(server.start())
 
-.. code::
+See :doc:`usage` for all the options.
 
-    $ pyjabber --help
 
-.. code::
-
-    Usage: pyjabber [OPTIONS]
-
-        Options:
-          --host TEXT                Host name  [default: localhost]
-          --client_port INTEGER      Server-to-client port  [default: 5222]
-          --server_port INTEGER      Server-to-server port  [default: 5269]
-          --server_out_port INTEGER  Server-to-server port (Out coming connection)
-                                     [default: 5269]
-          --family [ipv4|ipv6]       (ipv4 / ipv6)  [default: ipv4]
-          --timeout INTEGER          Timeout for connection  [default: 60]
-          --database_path TEXT       Path for database file  [default: Current workdir]
-          --database_purge           Restore database file to default state (empty)
-          -v, --verbose              Show verbose debug level: -v level 1, -vv level
-                                     2, -vvv level 3, -vvvv level 4
-          --log_path TEXT            Path to log dumpfile
-          -D, --debug                Enables debug mode in Asyncio
-          --help                     Show this message and exit.
-
-Documentation Index
--------------------
+Contents
+--------
 
 .. toctree::
     :maxdepth: 2
 
     installation
-    licence
+    usage
+    federation
+    webpage
     architecture
     api/index
-
-Additional Info
----------------
-.. toctree::
-    :hidden:
-
-    license
-
-* :ref:`license`
+    history
+    contributing
+    authors
+    licence
 
 
-PyJabber Credits
----------------
+Credits
+-------
 
-**Main Author:**
-    - Aarón Raya López (`Mail <xmpp:louiz@louiz.org?message>`_ | `Webpage <https://dinothor.github.io/>`_),
+**Author:**
+    - Aarón Raya López (`Webpage <https://dinothor.github.io/>`_)
+
+**Maintainer:**
+    - Javi Palanca (`GitHub <https://github.com/javipalanca>`_)
 
 **Contributors:**
-    - Manel Soler Sanz (`Mail <mailto:masosan9@upvnet.upv.es>`_ | `Webpage <https://sosanzma.github.io/>`_)
+    - Manel Soler Sanz (`Webpage <https://sosanzma.github.io/>`_)

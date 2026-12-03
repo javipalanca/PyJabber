@@ -7,13 +7,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyjabber"
-version = "0.4.2"
+dynamic = ["version"]
 description = "A lightweight, modular and asyncio XMPP/Jabber server written in Python."
 readme = "README.rst"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
-maintainers = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
+maintainers = [
+    {name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"},
+    {name = "Javi Palanca"},
+]
 keywords=[
     "xmpp", "jabber", "server", "asyncio",
     "python", "chat", "messaging",
@@ -28,10 +31,11 @@ classifiers=[
     "Operating System :: POSIX :: Linux",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
     "aiofiles>=25.1.0",
@@ -41,20 +45,25 @@ dependencies = [
     "bcrypt>=5.0.0",
     "click>=8.1.8",
     "cryptography>=46.0.4",
+    "dnspython>=2.6",
     "loguru>=0.7.3",
     "nanoid>=2.0.0",
     "pyyaml>=6.0.3",
-    "sqlalchemy>=2.0.46",
+    "sqlalchemy[asyncio]>=2.0.46",
     "uvloop>=0.21.0; sys_platform != 'win32'",
     "winloop>=0.5.0; sys_platform == 'win32'",
 ]
+
+[tool.setuptools.dynamic]
+version = {attr = "pyjabber.__version__"}
 
 [project.optional-dependencies]
 test = [
     "pytest>=8.3.2",
     "pytest-asyncio>=0.23.8",
     "pytest-cov>=5.0.0",
-    "slixmpp>=1.8.6", # Útil para tests de integración XMPP
+    # XMPP clients of the end-to-end tests
+    "slixmpp>=1.8.6",
 ]
 dev = [
     "black>=24.4.2",
@@ -73,9 +82,10 @@ docs = [
 ]
 
 [project.urls]
-"Documentation"="https://pyjabber.readthedocs.io/"
-"Homepage"="https://github.com/DinoThor/PyJabber"
-"Bug Tracker"="https://github.com/DinoThor/PyJabber/issues"
+"Documentation"="https://javipalanca.github.io/PyJabber/"
+"Homepage"="https://github.com/javipalanca/PyJabber"
+"Bug Tracker"="https://github.com/javipalanca/PyJabber/issues"
+"Changelog"="https://javipalanca.github.io/PyJabber/history.html"
 
 [project.scripts]
 pyjabber = "pyjabber.__main__:main"
@@ -84,7 +94,6 @@ pyjabber = "pyjabber.__main__:main"
 pyjabber = [
     "db/*.sql",
     "config/config.yaml",
-    "network/certs/*.pem",
     "webpage/build/**/*",
     "../alembic_local/**/*"
 ]
@@ -116,24 +125,25 @@ include = ["pyjabber*"]
 [tool.tox]
 legacy_tox_ini = """
 [tox]
-envlist = py39, py310, py311, py312, ruff
+envlist = py310, py311, py312, py313, py314, ruff
 isolated_build = True
 
 [testenv]
-runner = uv-venv
+runner = uv-venv-runner
 extras = test
 commands = pytest --cov=pyjabber test/
 
 [testenv:ruff]
-runner = uv-venv
+runner = uv-venv-runner
 deps = ruff
 commands = ruff check pyjabber
 """
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
-norecursedirs = [".git", "s2s", "e2e", "webpage", "alembic_local"]
+norecursedirs = [".git", "webpage", "alembic_local"]
 testpaths = ["test"]
 
 [tool.ruff]

@@ -4,6 +4,7 @@ import os
 import signal
 import ssl
 from concurrent.futures.process import ProcessPoolExecutor
+from typing import List, Optional, Tuple
 
 from loguru import logger
 
@@ -13,6 +14,7 @@ from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.http_server import HttpServer
 from pyjabber.network import CertGenerator
 from pyjabber.network.protocols.XMLProtocol import XMLProtocol
+from pyjabber.plugins.roster.Roster import Roster
 from pyjabber.plugins.xep_0060.xep_0060 import PubSub
 from pyjabber.plugins.xep_0363.upload_server import UploadHttpServer
 from pyjabber.plugins.xep_0363.xep_0363 import HTTPFieldUpload
@@ -20,24 +22,25 @@ from pyjabber.queues.QueueManager import QueueName, get_queue
 from pyjabber.queues.workers.MessageQueueWorker import queue_worker
 from pyjabber.queues.workers.ServerConnectionWorker import server_connection_worker
 from pyjabber.server_parameters import Parameters
-from pyjabber.utils.ServerUtils import setup_ip_by_host, setup_query_local_ip
+from pyjabber.utils import paths
+from pyjabber.utils.ServerUtils import setup_query_local_ip
 from pyjabber.webpage.adminPage import api_adminpage_app
 
 SERVER_FILE_PATH = os.path.dirname(os.path.abspath(__file__))
 
 
 class Server:
-    """Server class
+    """The XMPP server.
 
-    :param param: Instance of Parameter class, with all the configuration available for the protocols. If not provided,
-    a default profile will be loaded
+    :param param: The configuration of the server
+        (:class:`~pyjabber.server_parameters.Parameters`). By default, a server
+        for ``localhost`` with the default parameters.
     """
 
     def __init__(self, param: Parameters = Parameters()):
         # Server
         self._host = param.host
         self._public_ip = setup_query_local_ip()
-        self._host_ip = setup_ip_by_host(self._host)
         self._client_port = param.client_port
         self._server_port = param.server_port
         self._family = param.family
@@ -47,40 +50,65 @@ class Server:
         self._http_apps = []
         self._connection_timeout = param.connection_timeout
         self._database_in_memory = param.database_in_memory
+        self._bind_addresses = param.bind_addresses
 
         # Certs
-        cert_path = param.cert_path or os.path.join(
-            SERVER_FILE_PATH, "network", "certs"
-        )
+        cert_path, certfile, keyfile = self._setup_certs(param)
+
         try:
-            if not CertGenerator.check_hostname_cert_exists(param.host, cert_path):
-                CertGenerator.generate_hostname_cert(param.host, cert_path)
-        except FileNotFoundError as e:
-            logger.error(
-                f"{e.__class__.__name__}: Pass an existing directory in your system to load the certs. "
-                f"Closing protocols"
-            )
+            trusted_cas = CertGenerator.check_trusted_cas(param.s2s_trusted_cas)
+        except (OSError, ValueError) as e:
+            logger.error(f"Invalid s2s_trusted_cas: {e}")
             raise SystemExit
 
-        ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        ssl_context.load_cert_chain(
-            certfile=os.path.join(cert_path, f"{param.host}_cert.pem"),
-            keyfile=os.path.join(cert_path, f"{param.host}_key.pem"),
-        )
+        try:
+            ssl_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+            ssl_context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        except (OSError, ValueError) as e:  # includes ssl.SSLError
+            logger.error(f"Unable to load the certificate {certfile}: {e}")
+            raise SystemExit
 
-        ssl_context_s2s = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-        ssl_context_s2s.check_hostname = False
-        ssl_context_s2s.verify_mode = ssl.CERT_NONE
-        ssl_context_s2s.load_cert_chain(
-            certfile=os.path.join(cert_path, f"{param.host}_cert.pem"),
-            keyfile=os.path.join(cert_path, f"{param.host}_key.pem"),
+        # Server-to-server (RFC 6120 §13.7.2, XEP-0178): both ends present their
+        # certificate and check the other one, against the system CAs and the CAs
+        # explicitly trusted (s2s_trusted_cas). The local CA is not trusted by
+        # itself: it only proves something to the servers that chose to trust it.
+        #
+        # With Server Dialback (XEP-0220), the incoming connections do not ask for
+        # the certificate of the remote server: Python cannot ask for it without
+        # rejecting the connection when it is not valid for TLS clients (e.g.
+        # without clientAuth), which is the case dialback is for. The remote
+        # servers authenticate with dialback then. And this server only presents
+        # its certificate in the connections it opens if it is valid for that.
+        present_cert = not param.s2s_dialback or CertGenerator.has_client_auth(certfile)
+        ssl_context_s2s = self._s2s_ssl_context(
+            ssl.Purpose.SERVER_AUTH,
+            certfile if present_cert else None,
+            keyfile if present_cert else None,
+            trusted_cas,
         )
+        ssl_context_s2s_incoming = self._s2s_ssl_context(
+            ssl.Purpose.CLIENT_AUTH, certfile, keyfile, trusted_cas
+        )
+        if param.s2s_dialback:
+            ssl_context_s2s_incoming.verify_mode = ssl.CERT_NONE
+            logger.info("Server Dialback (XEP-0220) enabled for S2S")
+        else:
+            # A remote server without certificate can still connect: it fails SASL
+            # EXTERNAL afterwards, with a proper <not-authorized/> answer.
+            ssl_context_s2s_incoming.verify_mode = ssl.CERT_OPTIONAL
+
+        domains = ["127.0.0.1", self._host]
+        if self._public_ip:
+            domains.append(self._public_ip)
 
         AppConfig.app_config = AppConfig.AppConfig(
             host=param.host,
-            ip=[self._host_ip, self._public_ip],
+            domains=domains,
             ssl_context=ssl_context,
             ssl_context_s2s=ssl_context_s2s,
+            ssl_context_s2s_incoming=ssl_context_s2s_incoming,
+            s2s_routes=dict(param.s2s_routes),
+            s2s_dialback=param.s2s_dialback,
             connection_timeout=param.connection_timeout,
             family=self._family,
             server_port=self._server_port,
@@ -117,6 +145,79 @@ class Server:
     def ready(self):
         return self._ready
 
+    @staticmethod
+    def _setup_certs(param: Parameters) -> Tuple[str, str, str]:
+        """
+        The certificate of the server: the one given by the administrator
+        (cert_file, key_file), or one generated in the cert path and signed by the
+        local CA. Returns the cert path, the certificate and the key files.
+        """
+        if param.cert_file or param.key_file:
+            if not (param.cert_file and param.key_file):
+                logger.error("cert_file and key_file must be given together")
+                raise SystemExit
+            try:
+                problems = CertGenerator.check_own_cert(param.host, param.cert_file)
+            except (OSError, ValueError) as e:
+                logger.error(f"Unable to read the certificate {param.cert_file}: {e}")
+                raise SystemExit
+            for problem in problems:
+                logger.warning(f"Certificate: {problem}")
+            logger.info(f"Using the certificate {param.cert_file}")
+            cert_path = param.cert_path or os.path.dirname(
+                os.path.abspath(param.cert_file)
+            )
+            return cert_path, param.cert_file, param.key_file
+
+        cert_path = param.cert_path or paths.default_cert_path()
+        try:
+            if not param.cert_path:
+                paths.make_private_dir(cert_path)
+            # A CA of its own (generated on the first start) signs the certificate
+            # of the host.
+            CertGenerator.ensure_ca(cert_path)
+            if not CertGenerator.check_hostname_cert_exists(param.host, cert_path):
+                CertGenerator.generate_hostname_cert(param.host, cert_path)
+        except FileNotFoundError as e:
+            logger.error(
+                f"{e.__class__.__name__}: Pass an existing directory in your system "
+                "to load the certs. "
+                f"Closing protocols"
+            )
+            raise SystemExit
+        except PermissionError as e:
+            logger.error(f"Unable to write the certificates in {cert_path}: {e}")
+            raise SystemExit
+
+        logger.info(
+            f"Certificates in {cert_path} (clients that check the certificate of "
+            f"the server must trust {CertGenerator.CA_CERT})"
+        )
+        return (
+            cert_path,
+            os.path.join(cert_path, f"{param.host}_cert.pem"),
+            os.path.join(cert_path, f"{param.host}_key.pem"),
+        )
+
+    @staticmethod
+    def _s2s_ssl_context(
+        purpose: ssl.Purpose,
+        certfile: Optional[str],
+        keyfile: Optional[str],
+        trusted_cas: List[str],
+    ) -> ssl.SSLContext:
+        context = ssl.create_default_context(purpose)  # with the system CAs
+        if certfile:
+            context.load_cert_chain(certfile=certfile, keyfile=keyfile)
+        for ca_file in trusted_cas:
+            context.load_verify_locations(cafile=ca_file)
+        return context
+
+    def _listen_addresses(self):
+        if self._bind_addresses:
+            return list(self._bind_addresses)
+        return [self._host, self._public_ip] if self._public_ip else [self._host]
+
     async def run_server(self):
         """
         Launches the configured protocols, and returns a coroutine.
@@ -128,11 +229,14 @@ class Server:
             if not self._database_in_memory:
                 DB.run_db_migrations()
 
+            roster = Roster()
+            await roster.start()
+
             presence = Presence()
-            await presence.get_all_pending_presence()
+            await presence.start()
 
             pubsub = PubSub()
-            await pubsub.update_memory_from_database()
+            await pubsub.start()
 
             loop = asyncio.get_running_loop()
 
@@ -142,9 +246,7 @@ class Server:
                         namespace="jabber:client",
                         connection_timeout=self._connection_timeout,
                     ),
-                    host=[self._host, self._public_ip]
-                    if self._public_ip
-                    else [self._host],
+                    host=self._listen_addresses(),
                     port=self._client_port,
                     family=self._family,
                 )
@@ -154,7 +256,8 @@ class Server:
 
             logger.info(f"Client domain => {self._host}")
             logger.info(
-                f"Server is listening clients on {[s.getsockname() for s in self._client_listener.sockets if s]}"
+                "Server is listening clients on "
+                f"{[s.getsockname() for s in self._client_listener.sockets if s]}"
             )
 
             try:
@@ -163,9 +266,7 @@ class Server:
                         namespace="jabber:server",
                         connection_timeout=self._connection_timeout,
                     ),
-                    host=[self._host, self._public_ip]
-                    if self._public_ip
-                    else [self._host],
+                    host=self._listen_addresses(),
                     port=self._server_port,
                     family=self._family,
                 )
@@ -174,13 +275,14 @@ class Server:
                 raise SystemExit
 
             logger.info(
-                f"Server is listening servers on {[s.getsockname() for s in self._server_listener.sockets if s]}"
+                "Server is listening servers on "
+                f"{[s.getsockname() for s in self._server_listener.sockets if s]}"
             )
             logger.success("Server started...")
             self._ready.set()
 
             while True:
-                # Keep the coroutine alive, in order to catch the CancelledError exception
+                # Keep the coroutine alive, to catch the CancelledError exception
                 await asyncio.sleep(3600)
 
         except asyncio.CancelledError:

@@ -8,6 +8,7 @@ from pyjabber.stanzas.error.StanzaError import (
     bad_request,
     conflict_error,
     feature_not_implemented,
+    internal_server_error,
     invalid_xml,
     item_not_found,
     not_acceptable,
@@ -23,8 +24,8 @@ def test_bad_request():
 
 def test_conflict_error():
     id = "123"
-    with patch("pyjabber.stanzas.error.StanzaError.metadata") as mock_meta:
-        mock_meta.HOST = "localhost"
+    with patch("pyjabber.stanzas.error.StanzaError.AppConfig") as mock_config:
+        mock_config.app_config.host = "localhost"
         result = conflict_error(id)
 
     root = ET.fromstring(result)
@@ -71,14 +72,25 @@ def test_item_not_found():
 
 
 def test_not_acceptable_with_text():
-    text = "Error message"
-    expected = f"<error type='modify'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'><text>{text}</text></not-acceptable></error>".encode()
-    assert not_acceptable(text) == expected
+    # RFC 6120 §8.3.2: <text/> is a sibling of the condition, not its child
+    error = ET.fromstring(not_acceptable("Error message"))
+    assert error.attrib == {"type": "modify"}
+    assert [child.tag for child in error] == [
+        f"{{{XMLNS}}}not-acceptable",
+        f"{{{XMLNS}}}text",
+    ]
+    assert error[1].text == "Error message"
 
 
 def test_not_acceptable_without_text():
-    expected = b"<error type='modify'><not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>"
-    assert not_acceptable() == expected
+    error = ET.fromstring(not_acceptable())
+    assert [child.tag for child in error] == [f"{{{XMLNS}}}not-acceptable"]
+
+
+def test_internal_server_error():
+    assert b"<internal-server-error xmlns='urn:ietf:params:xml:ns:xmpp-streams'/>" in (
+        internal_server_error()
+    )
 
 
 def test_not_authorized():

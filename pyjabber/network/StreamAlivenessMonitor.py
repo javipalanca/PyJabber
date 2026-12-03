@@ -4,7 +4,8 @@ import warnings
 
 class StreamAlivenessMonitor:
     """
-    This class is a helper to monitor the aliveness of a stream. It will call a callback if the stream is not alive after a timeout.
+    This class is a helper to monitor the aliveness of a stream. It will call a callback
+    if the stream is not alive after a timeout.
     """
 
     __slots__ = ("_timeout", "_timeout_callback", "_timeout_task", "_reset_event")
@@ -27,7 +28,7 @@ class StreamAlivenessMonitor:
 
     def reset(self):
         """
-        Reset the timer. Called always after received a message from the client/protocols
+        Reset the timer. Called always after receiving data from the peer
         """
         if self._timeout_task is not None:
             self._reset_event.set()

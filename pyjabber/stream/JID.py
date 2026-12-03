@@ -71,3 +71,12 @@ class JID:
                 and self.resource == other.resource
             )
         return False
+
+
+def domain_of(address: str) -> str:
+    """
+    Domainpart of a JID in string form: "user@domain/resource", "user@domain",
+    "domain/resource" or "domain" (RFC 7622 §3.2). The localpart cannot contain
+    '@' nor the domainpart '/', but a resource can contain both.
+    """
+    return address.split("/", 1)[0].rsplit("@", 1)[-1]

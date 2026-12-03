@@ -2,6 +2,8 @@ import asyncio
 from asyncio import Protocol, Transport
 from xml.etree import ElementTree as ET
 
+from loguru import logger
+
 from pyjabber.stream.utils.Enums import Signal
 
 
@@ -51,17 +53,26 @@ class QueueBridge:
                     await self._stanza_handler.feed(element)
 
                 else:
+                    # On Signal.RESET the negotiator already cleared the parser
+                    # stack: doing it here could drop the header of the new stream.
                     res = await self._stream_handler.handle_open_stream(element)
-                    if res == Signal.RESET:
-                        self._parser.reset_stack()
                     if res == Signal.DONE:
                         self._stanza_handler = self._stanza_handler_class(
                             self._transport
                         )
+                        await self._stanza_handler.start()
+
                         self._stream_handler = None
                         self._stream_ready = True
 
         except asyncio.CancelledError:
+            pass
+        except Exception:
+            # Without this, an error ends the task silently and the stream hangs
+            logger.exception("Stream handling error: closing the connection")
+            if self._transport is not None and not self._transport.is_closing():
+                self._transport.close()
+        finally:
             self._transport = None
             self._protocol = None
             self._parser = None
