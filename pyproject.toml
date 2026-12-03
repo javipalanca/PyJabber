@@ -13,7 +13,10 @@ readme = "README.rst"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
-maintainers = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
+maintainers = [
+    {name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"},
+    {name = "Javi Palanca"},
+]
 keywords=[
     "xmpp", "jabber", "server", "asyncio",
     "python", "chat", "messaging",
@@ -79,9 +82,10 @@ docs = [
 ]
 
 [project.urls]
-"Documentation"="https://pyjabber.readthedocs.io/"
-"Homepage"="https://github.com/DinoThor/PyJabber"
-"Bug Tracker"="https://github.com/DinoThor/PyJabber/issues"
+"Documentation"="https://javipalanca.github.io/PyJabber/"
+"Homepage"="https://github.com/javipalanca/PyJabber"
+"Bug Tracker"="https://github.com/javipalanca/PyJabber/issues"
+"Changelog"="https://javipalanca.github.io/PyJabber/history.html"
 
 [project.scripts]
 pyjabber = "pyjabber.__main__:main"

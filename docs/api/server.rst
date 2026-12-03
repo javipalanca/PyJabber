@@ -1,9 +1,6 @@
-
 ======
 Server
 ======
 
-.. automodule:: pyjabber.server
-    :members:
-    :undoc-members:
-    :show-inheritance:
+.. autoclass:: pyjabber.server.Server
+    :members: start, run_server, ready

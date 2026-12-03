@@ -1,4 +1,4 @@
-name: PyPy publish on tag
+name: PyPI publish on tag
 
 on:
   push:
@@ -11,16 +11,16 @@ jobs:
 
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v2
+        uses: actions/checkout@v7
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           version: "latest"
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       -  name: Build the package
          run: |

@@ -1,7 +1,6 @@
 XML Protocol
 ============
 
-.. automodule:: pyjabber.network
+.. automodule:: pyjabber.network.protocols.XMLProtocol
     :members:
-    :undoc-members:
     :show-inheritance:
