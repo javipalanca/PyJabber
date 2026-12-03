@@ -54,11 +54,11 @@ async def test_iq_to_a_remote_server_and_a_remote_user(federation):
     *_, alice, bob = federation
 
     # XEP-0199: answered by server-b.test, back through its own stream to server-a
-    rtt = await alice["xep_0199"].ping(jid=B, timeout=15)
+    rtt = await alice.plugin["xep_0199"].ping(jid=B, timeout=15)
     assert rtt is not None
 
     # to a full JID: delivered to bob, whose answer is routed back to alice
-    rtt = await alice["xep_0199"].ping(jid=bob.boundjid, timeout=15)
+    rtt = await alice.plugin["xep_0199"].ping(jid=bob.boundjid, timeout=15)
     assert rtt is not None
 
 

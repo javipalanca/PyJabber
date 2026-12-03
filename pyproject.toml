@@ -10,7 +10,7 @@ name = "pyjabber"
 dynamic = ["version"]
 description = "A lightweight, modular and asyncio XMPP/Jabber server written in Python."
 readme = "README.rst"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
 maintainers = [{name = "Aaron Raya Lopez", email = "aaron.raya.lopez@gmail.com"}]
@@ -28,10 +28,11 @@ classifiers=[
     "Operating System :: POSIX :: Linux",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
     "aiofiles>=25.1.0",
@@ -58,10 +59,8 @@ test = [
     "pytest>=8.3.2",
     "pytest-asyncio>=0.23.8",
     "pytest-cov>=5.0.0",
-    # Útil para tests de integración XMPP. slixmpp 1.12 no importa en Python 3.9
-    # (anotaciones "X | None" evaluadas), aunque declara soportarlo.
-    "slixmpp>=1.8.6,<1.12; python_version < '3.10'",
-    "slixmpp>=1.8.6; python_version >= '3.10'",
+    # XMPP clients of the end-to-end tests
+    "slixmpp>=1.8.6",
 ]
 dev = [
     "black>=24.4.2",
@@ -122,7 +121,7 @@ include = ["pyjabber*"]
 [tool.tox]
 legacy_tox_ini = """
 [tox]
-envlist = py39, py310, py311, py312, ruff
+envlist = py310, py311, py312, py313, py314, ruff
 isolated_build = True
 
 [testenv]
@@ -138,6 +137,7 @@ commands = ruff check pyjabber
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 norecursedirs = [".git", "webpage", "alembic_local"]
 testpaths = ["test"]

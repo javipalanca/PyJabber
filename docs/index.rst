@@ -1,7 +1,7 @@
 PyJabber
 ########
 
-PyJabber is an :ref:`MIT licensed <license>` XMPP server for Python 3.8+,
+PyJabber is an :ref:`MIT licensed <license>` XMPP server for Python 3.10+,
 
 PyJabber is built upon three core principles:
 
