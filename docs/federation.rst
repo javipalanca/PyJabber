@@ -130,9 +130,22 @@ Once the host certificates exist, the servers only need ``ca_cert.pem``.
 Reaching the other servers
 --------------------------
 
-A remote domain is reached on its own name (DNS), at port 5269. DNS SRV records
-(``_xmpp-server._tcp``) are not looked up yet. Static routes set another address
-or port:
+To reach a remote domain, the server looks up its DNS SRV records
+(RFC 6120 §3.2):
+
+.. code-block:: text
+
+  _xmpp-server._tcp.b.example.  SRV  10 0 5269 xmpp.b.example.
+
+and tries their targets by priority and weight, until one accepts the connection.
+Without SRV records (or if the lookup fails), it connects to the domain itself, at
+port 5269. A single record with target ``.`` means that the domain offers no XMPP
+service: the stanzas for it are returned with ``remote-server-not-found``.
+
+The certificate of the remote server must be valid for the domain
+(``b.example``), not for the target of the SRV record (``xmpp.b.example``).
+
+Static routes win over the DNS, and set the address and port of a domain:
 
 .. code-block:: console
 

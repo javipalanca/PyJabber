@@ -41,6 +41,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "click>=8.1.8",
     "cryptography>=46.0.4",
+    "dnspython>=2.6",
     "loguru>=0.7.3",
     "nanoid>=2.0.0",
     "pyyaml>=6.0.3",

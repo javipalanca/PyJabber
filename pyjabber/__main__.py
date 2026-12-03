@@ -188,8 +188,9 @@ config_defaults = load_config()
     callback=_s2s_routes_option,
     metavar="DOMAIN=ADDRESS[:PORT]",
     help=(
-        "Where to connect to reach a remote domain (S2S). Without a route, a "
-        "domain is reached on its own name, port 5269. Repeat it for several"
+        "Where to connect to reach a remote domain (S2S). Without a route, the "
+        "SRV records of the domain (_xmpp-server._tcp) are used, or else the "
+        "domain itself, port 5269. Repeat it for several"
     ),
 )
 @click.option(
