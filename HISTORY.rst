@@ -63,6 +63,11 @@ Development branch after 0.4.5 (0.4.6b1 was published from it):
   certificates of Let's Encrypt lack it since 2026).
 * ``--s2s_route DOMAIN=ADDRESS[:PORT]`` sets static S2S routes from the command line.
 * New documentation page: Certificates and federation.
+* Remote domains are found through their DNS SRV records (``_xmpp-server._tcp``,
+  RFC 6120 §3.2), tried by priority and weight, before the fallback to the domain
+  itself on port 5269. New dependency: ``dnspython``.
+* Each remote domain is connected in a task of its own, with a connection timeout:
+  a slow or unreachable server no longer delays the connections to the others.
 
 0.1.10 (2025-12-28)
 -------------------

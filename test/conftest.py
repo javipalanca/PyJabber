@@ -23,3 +23,16 @@ def pyjabber_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("pyjabber-home")
     monkeypatch.setenv("PYJABBER_HOME", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def no_dns(monkeypatch):
+    """No real SRV lookups: as if no domain published SRV records."""
+    import dns.resolver
+
+    from pyjabber.network import s2s_resolver
+
+    async def lookup(domain):
+        raise dns.resolver.NXDOMAIN()
+
+    monkeypatch.setattr(s2s_resolver, "_lookup_srv", lookup)

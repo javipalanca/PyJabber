@@ -149,43 +149,147 @@ async def test_failed_remote_connection_bounces_the_messages(worker):
     assert error.find(f"{{{STANZAS}}}remote-server-not-found") is not None
 
 
-async def test_server_connection_worker_survives_a_failed_connection(monkeypatch):
+@pytest.fixture
+async def connection_worker(monkeypatch):
+    """Runs server_connection_worker with fake queues and connection manager."""
     servers, connections = asyncio.Queue(), asyncio.Queue()
-    monkeypatch.setattr(
-        ServerConnectionWorker,
-        "get_queue",
-        {
-            ServerConnectionWorker.QueueName.SERVERS: servers,
-            ServerConnectionWorker.QueueName.CONNECTIONS: connections,
-        }.get,
-    )
+    queues = {
+        ServerConnectionWorker.QueueName.SERVERS: servers,
+        ServerConnectionWorker.QueueName.CONNECTIONS: connections,
+    }
+    monkeypatch.setattr(ServerConnectionWorker, "get_queue", queues.get)
     manager = MagicMock()
     manager.has_server_connection = AsyncMock(return_value=False)
     monkeypatch.setattr(ServerConnectionWorker, "ConnectionManager", lambda: manager)
     config = MagicMock()
     config.s2s_routes = {"c.org": ("10.0.0.3", 5270)}
     monkeypatch.setattr(ServerConnectionWorker.AppConfig, "app_config", config)
-    loop = asyncio.get_running_loop()
-    create = AsyncMock(side_effect=[socket.gaierror(), ConnectionRefusedError(), None])
+    return servers, connections, manager
 
+
+async def run_worker(servers, hosts, create):
+    loop = asyncio.get_running_loop()
     with patch.object(loop, "create_connection", create):
         task = asyncio.create_task(ServerConnectionWorker.server_connection_worker())
-        for host in ("a.org", "b.org", "c.org"):
+        for host in hosts:
             await servers.put(host)
-        for _ in range(10):
+        for _ in range(50):
             await asyncio.sleep(0)
         task.cancel()
         await task
 
-    assert create.await_count == 3
+
+def failures(connections):
+    items = [connections.get_nowait() for _ in range(connections.qsize())]
+    return sorted((f.value, f.reason) for f in items)
+
+
+async def test_server_connection_worker_survives_a_failed_connection(
+    connection_worker,
+):
+    servers, connections, _ = connection_worker
+    by_host = {
+        "a.org": socket.gaierror(),
+        "b.org": ConnectionRefusedError(),
+        "10.0.0.3": None,
+    }
+
+    async def create(factory, host, port, family):
+        if by_host[host] is not None:
+            raise by_host[host]
+
+    create = AsyncMock(side_effect=create)
+    await run_worker(servers, ["a.org", "b.org", "c.org"], create)
+
     # remote servers on their own name, at the standard port, unless routed
-    targets = [(c.kwargs["host"], c.kwargs["port"]) for c in create.await_args_list]
-    assert targets == [("a.org", 5269), ("b.org", 5269), ("10.0.0.3", 5270)]
-    failures = [connections.get_nowait() for _ in range(connections.qsize())]
-    assert [(f.value, f.reason) for f in failures] == [
+    targets = sorted(
+        (c.kwargs["host"], c.kwargs["port"]) for c in create.await_args_list
+    )
+    assert targets == [("10.0.0.3", 5270), ("a.org", 5269), ("b.org", 5269)]
+    assert failures(connections) == [
         ("a.org", "remote-server-not-found"),
         ("b.org", "service-unavailable"),
     ]
+
+
+async def test_server_connection_worker_tries_the_srv_targets_in_order(
+    connection_worker, monkeypatch
+):
+    servers, connections, _ = connection_worker
+
+    async def resolve(host, routes):
+        return [("xmpp1.a.org", 5270), ("xmpp2.a.org", 5271)]
+
+    monkeypatch.setattr(ServerConnectionWorker.s2s_resolver, "resolve", resolve)
+    create = AsyncMock(side_effect=[ConnectionRefusedError(), None])
+    await run_worker(servers, ["a.org"], create)
+
+    targets = [(c.kwargs["host"], c.kwargs["port"]) for c in create.await_args_list]
+    assert targets == [("xmpp1.a.org", 5270), ("xmpp2.a.org", 5271)]
+    assert failures(connections) == []
+
+
+async def test_server_connection_worker_domain_without_service(
+    connection_worker, monkeypatch
+):
+    servers, connections, _ = connection_worker
+
+    async def resolve(host, routes):
+        raise ServerConnectionWorker.s2s_resolver.ServiceNotOffered(host)
+
+    monkeypatch.setattr(ServerConnectionWorker.s2s_resolver, "resolve", resolve)
+    create = AsyncMock()
+    await run_worker(servers, ["a.org"], create)
+
+    create.assert_not_awaited()
+    assert failures(connections) == [("a.org", "remote-server-not-found")]
+
+
+async def test_server_connection_worker_connects_each_domain_once(connection_worker):
+    servers, connections, _ = connection_worker
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    create = AsyncMock(side_effect=slow)
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "create_connection", create):
+        task = asyncio.create_task(ServerConnectionWorker.server_connection_worker())
+        await servers.put("a.org")
+        await started.wait()
+        # Requested again while connecting, and another domain meanwhile
+        await servers.put("a.org")
+        await servers.put("10.0.0.3")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        hosts = [c.kwargs["host"] for c in create.await_args_list]
+        release.set()
+        task.cancel()
+        await task
+
+    # The slow domain does not block the other one, and is connected only once
+    assert hosts == ["a.org", "10.0.0.3"]
+
+
+async def test_server_connection_worker_connect_timeout(connection_worker, monkeypatch):
+    servers, connections, _ = connection_worker
+    monkeypatch.setattr(ServerConnectionWorker, "CONNECT_TIMEOUT", 0.01)
+
+    async def hang(*args, **kwargs):
+        await asyncio.sleep(10)
+
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "create_connection", AsyncMock(side_effect=hang)):
+        task = asyncio.create_task(ServerConnectionWorker.server_connection_worker())
+        await servers.put("a.org")
+        await asyncio.sleep(0.1)
+        task.cancel()
+        await task
+
+    assert failures(connections) == [("a.org", "service-unavailable")]
 
 
 async def test_stanza_for_a_server_negotiated_meanwhile_is_sent(worker):

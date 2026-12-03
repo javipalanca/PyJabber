@@ -29,7 +29,8 @@ class Parameters:
     # name and the local IP of the machine.
     bind_addresses: Optional[List[str]] = None
     # Static routes to remote servers (S2S): domain -> (address, port). The domains
-    # not listed are reached on their own name, at the standard port 5269.
+    # not listed are reached through their DNS SRV records (_xmpp-server._tcp), or
+    # else on their own name, at the standard port 5269.
     s2s_routes: Dict[str, Tuple[str, int]] = {}
     # CA files (PEM) trusted, besides the system CAs, to authenticate remote
     # servers (S2S). E.g. the ca_cert.pem of the other servers of a private network.
