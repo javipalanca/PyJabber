@@ -68,6 +68,13 @@ Development branch after 0.4.5 (0.4.6b1 was published from it):
   itself on port 5269. New dependency: ``dnspython``.
 * Each remote domain is connected in a task of its own, with a connection timeout:
   a slow or unreachable server no longer delays the connections to the others.
+* Server Dialback (XEP-0220, keys of XEP-0185), disabled by default:
+  ``--s2s_dialback`` (``Parameters.s2s_dialback``). It federates servers whose
+  certificate cannot authenticate them as TLS clients (e.g. Let's Encrypt
+  certificates without ``clientAuth``), checking the key of the remote server with
+  the authoritative server of its domain. With it, incoming S2S connections no
+  longer request the certificate of the remote server, and the server only
+  presents its own in the connections it opens if it has ``clientAuth``.
 
 0.1.10 (2025-12-28)
 -------------------

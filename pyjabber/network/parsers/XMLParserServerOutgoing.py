@@ -1,7 +1,7 @@
 from xml.etree import ElementTree as ET
 
 from pyjabber import AppConfig
-from pyjabber.network.parsers.XMLParser import XMLParser
+from pyjabber.network.parsers.XMLParser import STREAM_ELEMENT, XMLParser
 from pyjabber.stream.handlers.ServerStanzaHandler import ServerStanzaHandler
 from pyjabber.stream.negotiators.ServerStreamNegotiator import StreamServerNegotiator
 from pyjabber.stream.utils import Stream
@@ -18,6 +18,9 @@ class XMLParserServerOutgoing(XMLParser):
 
     def __init__(self, transport, protocol, host):
         self._host = host
+        # 'id' of the last stream header of the remote server (Server Dialback
+        # keys depend on it)
+        self.remote_stream_id = None
         super().__init__(
             transport, protocol, StreamServerNegotiator, ServerStanzaHandler
         )
@@ -31,6 +34,9 @@ class XMLParserServerOutgoing(XMLParser):
     def startElementNS(self, name, qname, attrs):
         if self._closed:
             return
+
+        if name == STREAM_ELEMENT and not self._stack:
+            self.remote_stream_id = dict(attrs).get((None, "id"))
 
         elem = ET.Element(
             CN.clark_from_tuple(name),
@@ -53,6 +59,7 @@ class XMLParserServerOutgoing(XMLParser):
             from_=AppConfig.app_config.host,
             to=self._host,
             xmlns=Stream.Namespaces.SERVER.value,
+            dialback=AppConfig.app_config.s2s_dialback,
         )
 
         initial_stream = initial_stream.open_tag()

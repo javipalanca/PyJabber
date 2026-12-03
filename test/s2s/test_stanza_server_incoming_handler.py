@@ -53,8 +53,7 @@ def stanza(xml):
             b"host-unknown",
         ),
         (
-            "<db:result xmlns:db='jabber:server:dialback' "
-            f"from='{REMOTE}' to='{HOST}'/>",
+            f"<foo xmlns='jabber:server' from='{REMOTE}' to='{HOST}'/>",
             b"unsupported-stanza-type",
         ),
     ],
@@ -64,6 +63,21 @@ async def test_addressing_errors_close_the_stream(handler, xml, condition):
     assert condition in written(handler._transport)[0]
     handler._connections.close_server_incoming.assert_awaited_once_with(PEER)
     handler.deliver_local_message.assert_not_awaited()
+
+
+async def test_dialback_for_another_domain_is_refused_without_closing(handler):
+    # XEP-0220 §2.5 (multiplexing) is not supported
+    await handler.feed(
+        stanza(
+            "<db:result xmlns:db='jabber:server:dialback' "
+            f"from='other.{REMOTE}' to='{HOST}'>key</db:result>"
+        )
+    )
+    answer = ET.fromstring(written(handler._transport)[0])
+    assert answer.tag == "{jabber:server:dialback}result"
+    assert answer.attrib == {"from": HOST, "to": f"other.{REMOTE}", "type": "error"}
+    assert answer.find(f"error/{{{STANZAS}}}not-acceptable") is not None
+    handler._connections.close_server_incoming.assert_not_awaited()
 
 
 async def test_message_is_delivered_in_the_client_namespace(handler):

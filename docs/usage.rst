@@ -85,6 +85,7 @@ The Server object admits the same configuration that in the CLI
   :param cert_path: Directory of the local CA (ca_cert.pem, ca_key.pem) and of the certificate of the hostname it signs, generated on the first start. By default, the data directory of the user (see :doc:`/federation`)
   :param cert_file: Your own certificate (PEM, with its chain) instead of a generated one, with key_file (CLI: --cert, --key)
   :param s2s_trusted_cas: CA files trusted to authenticate remote servers, besides the system CAs (CLI: --s2s_trusted_ca, repeatable)
+  :param s2s_dialback: Accept and use Server Dialback (XEP-0220) for remote servers, default False (CLI: --s2s_dialback)
   :param s2s_routes: Address and port of remote domains, {domain: (address, port)} (CLI: --s2s_route DOMAIN=ADDRESS[:PORT], repeatable)
 
 .. code-block:: python

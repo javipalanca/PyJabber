@@ -83,6 +83,13 @@ def test_cli_passes_certificates_and_routes(tmp_path):
     }
 
 
+@pytest.mark.parametrize("args, enabled", [([], False), (["--s2s_dialback"], True)])
+def test_cli_dialback(args, enabled):
+    result, server = run_cli(*args)
+    assert result.exit_code == 0, result.output
+    assert server.call_args.args[0].s2s_dialback is enabled
+
+
 def test_cli_rejects_a_bad_route():
     result, server = run_cli("--s2s_route", "b.test")
     assert result.exit_code == 2

@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from pyjabber import AppConfig
 from pyjabber.network import CertGenerator as CG
@@ -189,3 +190,38 @@ def presented_cert(server_context: ssl.SSLContext) -> x509.Certificate:
             der = client_side.getpeercert(binary_form=True)
             return x509.load_der_x509_certificate(der)
     raise AssertionError("no handshake")
+
+
+@pytest.mark.parametrize("client_auth", [True, False])
+def test_dialback_contexts(tmp_path, client_auth):
+    eku = BOTH if client_auth else (ExtendedKeyUsageOID.SERVER_AUTH,)
+    cert_file, key_file = issue(tmp_path, [HOST], eku=eku)
+
+    with patch.object(
+        Server, "_s2s_ssl_context", wraps=Server._s2s_ssl_context
+    ) as contexts:
+        Server(
+            Parameters(
+                host=HOST, cert_file=cert_file, key_file=key_file, s2s_dialback=True
+            )
+        )
+
+    config = AppConfig.app_config
+    assert config.s2s_dialback
+    # The certificate of the remote servers is not requested (dialback instead)
+    assert config.ssl_context_s2s_incoming.verify_mode == ssl.CERT_NONE
+    # The one of the remote server is still checked in the connections it opens
+    assert config.ssl_context_s2s.verify_mode == ssl.CERT_REQUIRED
+    assert config.ssl_context_s2s.check_hostname
+    # Its own certificate is only presented as a TLS client if valid for that
+    presented = {c.args[0]: c.args[1] for c in contexts.call_args_list}
+    assert presented[ssl.Purpose.SERVER_AUTH] == (cert_file if client_auth else None)
+    assert presented[ssl.Purpose.CLIENT_AUTH] == cert_file
+
+
+def test_without_dialback_the_certificate_is_requested(tmp_path):
+    make_server(tmp_path)
+    assert not AppConfig.app_config.s2s_dialback
+    assert AppConfig.app_config.ssl_context_s2s_incoming.verify_mode == (
+        ssl.CERT_OPTIONAL
+    )

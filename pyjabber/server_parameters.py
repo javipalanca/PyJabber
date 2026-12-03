@@ -35,6 +35,10 @@ class Parameters:
     # CA files (PEM) trusted, besides the system CAs, to authenticate remote
     # servers (S2S). E.g. the ca_cert.pem of the other servers of a private network.
     s2s_trusted_cas: List[str] = []
+    # Server Dialback (XEP-0220): authenticates the remote servers whose
+    # certificate cannot authenticate them (e.g. without clientAuth), through the
+    # DNS. Weaker than certificates: disabled by default.
+    s2s_dialback: bool = False
     plugins: List[str] = [
         "http://jabber.org/protocol/disco#info",
         "http://jabber.org/protocol/disco#items",

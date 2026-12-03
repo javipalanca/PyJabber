@@ -36,6 +36,8 @@ class AppConfig:
     # listed here are reached through their DNS SRV records, or else on their own
     # name, at the standard port 5269.
     s2s_routes: Dict[str, Tuple[str, int]] = {}
+    # Server Dialback (XEP-0220) accepted and used in the S2S connections
+    s2s_dialback: bool = False
 
 
 app_config: Optional[AppConfig] = None

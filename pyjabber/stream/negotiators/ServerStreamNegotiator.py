@@ -7,6 +7,7 @@ from loguru import logger
 from pyjabber import AppConfig
 from pyjabber.network.utils.TransportProxy import TransportProxy
 from pyjabber.stream.negotiators.StreamNegotiator import Signal, StreamNegotiator
+from pyjabber.stream.server import dialback
 
 STREAMS_NS = "http://etherx.jabber.org/streams"
 TLS_NS = "urn:ietf:params:xml:ns:xmpp-tls"
@@ -20,14 +21,24 @@ class StreamServerNegotiator(StreamNegotiator):
 
     1. STARTTLS, checking the certificate of the remote server (RFC 6120 §13.7.2).
     2. SASL EXTERNAL (XEP-0178): the remote server checks our certificate.
-    3. The features of the last stream restart close the negotiation: the
-       connection is marked as ready and stanzas can be sent.
+       With ``s2s_dialback``, Server Dialback (XEP-0220) if the remote server
+       offers it and SASL EXTERNAL is not offered or fails.
+    3. The features of the last stream restart (or the <db:result type='valid'/>
+       of dialback) close the negotiation: the connection is marked as ready and
+       stanzas can be sent.
 
     The stream header is (re)sent by the parser (``XMLParserServerOutgoing``) when
     the connection opens and on every ``reset_stack``.
     """
 
-    __slots__ = ("_remote_host", "_tls_requested", "_tls_done", "_authenticated")
+    __slots__ = (
+        "_remote_host",
+        "_tls_requested",
+        "_tls_done",
+        "_authenticated",
+        "_dialback_offered",
+        "_dialback_sent",
+    )
 
     def __init__(self, transport, protocol, parser, handler) -> None:
         super().__init__(transport, protocol, parser, handler)
@@ -36,6 +47,8 @@ class StreamServerNegotiator(StreamNegotiator):
         self._tls_requested = False
         self._tls_done = False
         self._authenticated = False
+        self._dialback_offered = False
+        self._dialback_sent = False
 
     async def handle_open_stream(self, elem: ET.Element = None) -> Union[Signal, None]:
         try:
@@ -60,6 +73,13 @@ class StreamServerNegotiator(StreamNegotiator):
             self._parser.reset_stack()  # stream restart (RFC 6120 §6.4.6)
             return None
 
+        elif elem.tag == dialback.RESULT and self._dialback_sent:
+            return await self._handle_dialback_result(elem)
+
+        elif elem.tag == f"{{{SASL_NS}}}failure" and self._dialback_offered:
+            logger.info(f"SASL EXTERNAL refused by <{self._remote_host}>: dialback")
+            return self._send_dialback()
+
         elif elem.tag in (f"{{{TLS_NS}}}failure", f"{{{SASL_NS}}}failure"):
             return await self._abort(f"negotiation refused: {ET.tostring(elem)!r}")
 
@@ -80,7 +100,13 @@ class StreamServerNegotiator(StreamNegotiator):
         if not self._authenticated:
             mechanisms = elem.find(f"{{{SASL_NS}}}mechanisms")
             offered = [] if mechanisms is None else [m.text for m in mechanisms]
+            self._dialback_offered = (
+                AppConfig.app_config.s2s_dialback
+                and elem.find(f"{{{dialback.FEATURE_NS}}}dialback") is not None
+            )
             if "EXTERNAL" not in offered:
+                if self._dialback_offered:
+                    return self._send_dialback()
                 return await self._abort("SASL EXTERNAL not offered")
             # XEP-0178 §3: empty authorization identity ("=")
             self._transport.write(
@@ -91,6 +117,24 @@ class StreamServerNegotiator(StreamNegotiator):
         # Features of the stream restarted after SASL: negotiation completed
         await self._connection_manager.set_server_ready(self._peer)
         logger.info(f"Stream to <{self._remote_host}> ready")
+        return Signal.DONE
+
+    def _send_dialback(self) -> None:
+        """Sends the dialback key (XEP-0220 §2.1.1)."""
+        stream_id = self._parser.remote_stream_id
+        if not stream_id:
+            raise ValueError("the stream header of the remote server has no 'id'")
+        key = dialback.make_key(self._remote_host, self._host, stream_id)
+        self._transport.write(dialback.result(self._host, self._remote_host, key))
+        self._dialback_sent = True
+        return None
+
+    async def _handle_dialback_result(self, elem: ET.Element) -> Union[Signal, None]:
+        type_ = elem.attrib.get("type")
+        if type_ != "valid":
+            return await self._abort(f"dialback refused: {ET.tostring(elem)!r}")
+        await self._connection_manager.set_server_ready(self._peer)
+        logger.info(f"Stream to <{self._remote_host}> ready (Server Dialback)")
         return Signal.DONE
 
     async def _handle_tls_server(self) -> Union[Signal, None]:

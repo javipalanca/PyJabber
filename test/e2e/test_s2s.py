@@ -4,9 +4,14 @@ different domains, authenticate each other with SASL EXTERNAL and the certificat
 they generate, and route messages, IQs and presences of their users.
 """
 
+import asyncio
+import ssl
+import sys
+
 import pytest
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
+from pyjabber.stream.server import dialback
 from test.e2e.clients import Client
 from test.e2e.servers import free_port
 from test.network.test_CertGenerator import BOTH, issue
@@ -14,6 +19,7 @@ from test.network.test_CertGenerator import BOTH, issue
 A = "server-a.test"
 B = "server-b.test"
 STANZAS = "urn:ietf:params:xml:ns:xmpp-stanzas"
+STREAMS_NS = "http://etherx.jabber.org/streams"
 
 
 @pytest.fixture
@@ -202,3 +208,99 @@ async def test_certificates_without_client_auth_do_not_federate(
         )
     finally:
         await alice.stop()
+
+
+def dialback_domains(tmp_path, enabled=(A, B)):
+    """Certificates without clientAuth (Let's Encrypt like), with dialback."""
+    domains = own_certificates(tmp_path, [ExtendedKeyUsageOID.SERVER_AUTH])
+    for domain in enabled:
+        domains[domain]["s2s_dialback"] = True
+    return domains
+
+
+async def test_dialback_federates_certificates_without_client_auth(
+    start_servers, tmp_path
+):
+    server_a, server_b = start_servers(dialback_domains(tmp_path), trust=False)
+    alice = Client(f"alice@{A}")
+    bob = Client(f"bob@{B}")
+    await alice.start(server_a.client_port)
+    await bob.start(server_b.client_port)
+    try:
+        alice.send_message(mto=f"bob@{B}", mbody="hi bob", mtype="chat")
+        message = await bob.next_message(type="chat")
+        assert message["body"] == "hi bob"
+
+        bob.send_message(mto=f"alice@{A}", mbody="hi alice", mtype="chat")
+        message = await alice.next_message(type="chat")
+        assert message["body"] == "hi alice"
+
+        # Each one checked the key of the other with its authoritative server
+        for server, remote in ((server_a, B), (server_b, A)):
+            assert f"Remote server <{remote}> authenticated (Server Dialback)" in (
+                server.log()
+            )
+    finally:
+        for client in (alice, bob):
+            await client.stop()
+
+
+async def test_dialback_needs_both_servers(start_servers, tmp_path):
+    server_a, server_b = start_servers(
+        dialback_domains(tmp_path, enabled=[A]), trust=False
+    )
+    alice = Client(f"alice@{A}")
+    await alice.start(server_a.client_port)
+    try:
+        alice.send_message(mto=f"bob@{B}", mbody="hello?", mtype="chat")
+        error = await alice.next_message(type="error")
+        assert error["error"]["condition"] == "service-unavailable"
+    finally:
+        await alice.stop()
+
+
+async def read_until(reader, marker: bytes, timeout: float = 15) -> bytes:
+    data = b""
+    while marker not in data:
+        chunk = await asyncio.wait_for(reader.read(4096), timeout)
+        if not chunk:
+            raise ConnectionError(f"closed before {marker!r}: {data!r}")
+        data += chunk
+    return data
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="StreamWriter.start_tls needs Python 3.11"
+)
+async def test_dialback_key_of_a_forged_domain_is_invalid(start_servers, tmp_path):
+    # A forger claims to be server-a.test in a stream to server-b.test, which asks
+    # the real server-a.test: it did not generate that key.
+    _, server_b = start_servers(dialback_domains(tmp_path), trust=False)
+
+    reader, writer = await asyncio.open_connection("127.0.0.1", server_b.server_port)
+    header = (
+        f"<stream:stream xmlns='jabber:server' xmlns:stream='{STREAMS_NS}' "
+        f"xmlns:db='jabber:server:dialback' from='{A}' to='{B}' version='1.0'>"
+    ).encode()
+    no_check = ssl.create_default_context()
+    no_check.check_hostname = False
+    no_check.verify_mode = ssl.CERT_NONE
+    try:
+        writer.write(header)
+        await read_until(reader, b"</stream:features>")
+        writer.write(b"<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>")
+        await read_until(reader, b"proceed")
+        await writer.start_tls(no_check)
+
+        writer.write(header)
+        data = await read_until(reader, b"</stream:features>")
+        assert dialback.FEATURE_NS.encode() in data
+        stream_id = data.split(b"id='", 1)[1].split(b"'", 1)[0].decode()
+        key = dialback.make_key(B, A, stream_id, secret=b"not the secret of A")
+        writer.write(dialback.result(A, B, key))
+
+        data = await read_until(reader, b"type=")
+        assert b'type="invalid"' in data
+        assert "Invalid dialback key from <server-a.test>" in server_b.log()
+    finally:
+        writer.close()

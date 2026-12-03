@@ -252,6 +252,17 @@ def _covers(pattern: str, host: str) -> bool:
     return pattern == host
 
 
+def has_client_auth(cert_file: str) -> bool:
+    """Whether the certificate can authenticate a TLS client (EKU clientAuth)."""
+    with open(cert_file, "rb") as f:
+        cert = x509.load_pem_x509_certificates(f.read())[0]
+    try:
+        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound:
+        return True  # no restriction
+    return ExtendedKeyUsageOID.CLIENT_AUTH in eku
+
+
 def check_own_cert(host: str, cert_file: str) -> List[str]:
     """
     Checks a certificate given by the administrator (e.g. from a public CA) for the
@@ -296,6 +307,7 @@ def check_own_cert(host: str, cert_file: str) -> List[str]:
             f"the certificate {cert_file} cannot authenticate TLS clients (no "
             "clientAuth extended key usage, as in the certificates of Let's Encrypt "
             "since 2026): the remote servers will reject it in the S2S connections "
-            "opened by this server. Client connections (C2S) are not affected"
+            "opened by this server (use --s2s_dialback to federate with Server "
+            "Dialback). Client connections (C2S) are not affected"
         )
     return problems
