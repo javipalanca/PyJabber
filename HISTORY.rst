@@ -1,6 +1,12 @@
 =======
 History
 =======
+0.5.1 (2026-12-05)
+------------------
+* PubSub (XEP-0060): create and configure a node in one request (``<create/>`` with
+  ``<configure/>``, §8.1.3); it was rejected as two operations. The configuration is
+  not applied yet (same as before).
+
 0.5.0 (2026-12-03)
 ------------------
 First release of the asyncio rewrite (0.4.6b1 was a preview of it), with

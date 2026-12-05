@@ -250,8 +250,30 @@ async def test_unsupported_and_malformed_requests_get_an_answer(pubsub):
     assert is_error(await pubsub.feed(OWNER, configure), "feature-not-implemented")
     two_ops = iq("<create node='a'/><create node='b'/>")
     assert is_error(await pubsub.feed(OWNER, two_ops))
+    # <configure/> only accompanies <create/>: with another operation it is one more
+    publish_and_configure = iq("<publish node='n'><item/></publish><configure/>")
+    assert is_error(await pubsub.feed(OWNER, publish_and_configure))
     no_pubsub = ET.fromstring("<iq type='get' id='1'><query xmlns='urn:x'/></iq>")
     assert is_error(await pubsub.feed(OWNER, no_pubsub), "bad-request")
+
+
+async def test_create_and_configure_in_one_request(pubsub):
+    """XEP-0060 8.1.3: <configure/> (with a data form) may accompany <create/>."""
+    form = (
+        "<x xmlns='jabber:x:data' type='submit'>"
+        "<field var='FORM_TYPE' type='hidden'>"
+        "<value>http://jabber.org/protocol/pubsub#node_config</value></field>"
+        "<field var='pubsub#persist_items'><value>1</value></field></x>"
+    )
+    response = await pubsub.feed(
+        OWNER, iq(f"<create node='configured'/><configure>{form}</configure>")
+    )
+    assert not is_error(response)
+    assert ET.fromstring(response).find(f".//{{{NS}}}create").attrib["node"] == (
+        "configured"
+    )
+    assert pubsub._node("configured")["owner"] == OWNER.bare()
+    assert [r["node"] for r in await rows(Model.Pubsub)] == ["configured"]
 
 
 async def test_unexpected_errors_are_answered_not_swallowed(pubsub, monkeypatch):
