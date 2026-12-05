@@ -1,7 +1,7 @@
 =======
 History
 =======
-0.5.1 (unreleased)
+0.5.1 (2026-12-05)
 ------------------
 * PubSub (XEP-0060): create and configure a node in one request (``<create/>`` with
   ``<configure/>``, §8.1.3); it was rejected as two operations. The configuration is
