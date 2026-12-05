@@ -371,8 +371,12 @@ class PubSubMixin(BaseClass):
         operations: List[str] = [
             CN.break_down(child.tag)[1] for child in pubsub_element
         ]
-        # <publish-options/> and <options/> may accompany the main operation.
-        main = [op for op in operations if op not in ("publish-options", "options")]
+        # <publish-options/> and <options/> may accompany the main operation, and
+        # <configure/> may accompany <create/> (create and configure, XEP-0060 8.1.3).
+        companions = {"publish-options", "options"}
+        if "create" in operations:
+            companions.add("configure")
+        main = [op for op in operations if op not in companions]
 
         if len(main) > 1:
             return answer(ErrorType.MORE_THAT_ONE_OP)
