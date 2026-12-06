@@ -101,3 +101,23 @@ def test_cli_rejects_a_missing_cert(tmp_path):
     result, server = run_cli("--cert", str(tmp_path / "missing.pem"))
     assert result.exit_code == 2
     server.assert_not_called()
+
+
+def test_cli_startup_limits_override_environment(monkeypatch):
+    """CLI arguments override environment settings passed through to Parameters."""
+    monkeypatch.setenv("PYJABBER_NEGOTIATION_CONCURRENCY", "10")
+    monkeypatch.setenv("PYJABBER_FD_LIMIT_TARGET", "32768")
+    result, server = run_cli(
+        "--negotiation_concurrency",
+        "3",
+        "--negotiation_capacity",
+        "20",
+        "--negotiation_timeout",
+        "15",
+    )
+    assert result.exit_code == 0, result.output
+    settings = server.call_args.args[0]
+    assert settings.max_concurrent_negotiations == 3
+    assert settings.max_pending_negotiations == 20
+    assert settings.negotiation_timeout == 15
+    assert settings.fd_limit_target == 32768

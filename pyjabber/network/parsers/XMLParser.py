@@ -33,7 +33,17 @@ class XMLParser(ContentHandler):
         protocol,
         stream_negotiator=StreamNegotiator,
         stanza_handler=StanzaHandler,
+        negotiation_gate=None,
     ):
+        """Initialize the SAX handler and its asynchronous stream queue.
+
+        Args:
+            transport: Connection transport used to send protocol responses.
+            protocol: Protocol owning this parser and its connection.
+            stream_negotiator: Factory for the stream negotiation handler.
+            stanza_handler: Factory for the established-session stanza handler.
+            negotiation_gate: Optional shared gate limiting client negotiations.
+        """
         super().__init__()
         self._stack = []
         # Set when the peer closes its stream (RFC 6120 §4.4: nothing after the
@@ -47,7 +57,8 @@ class XMLParser(ContentHandler):
         self._transport = transport
         self._protocol = protocol
         self._stream_negotiator = QueueBridge(
-            transport, protocol, self, stream_negotiator, stanza_handler
+            transport, protocol, self, stream_negotiator, stanza_handler,
+            negotiation_gate=negotiation_gate,
         )
 
         self._connection_manager = ConnectionManager()

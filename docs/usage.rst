@@ -179,3 +179,62 @@ Parameters
    * - ``items``
      - PubSub and HTTP Upload
      - Services announced with Service Discovery (XEP-0030)
+
+
+Client startup protection
+-------------------------
+
+Incoming client connections share a per-server negotiation gate. Established
+sessions release their slots; server-to-server connections do not use this gate.
+The defaults are 100 concurrent negotiations, 1024 combined active and queued
+negotiations, and a 60-second deadline covering both queueing and negotiation.
+Excess or expired negotiations are closed and logged.
+
+Configure these settings when constructing the server::
+
+    server = Server(Parameters(
+        max_concurrent_negotiations=100,
+        max_pending_negotiations=1024,
+        negotiation_timeout=60,
+        fd_limit_target=16384,
+    ))
+
+Explicit fields override environment variables. Omitted fields read the
+environment once when Parameters is constructed:
+
+.. list-table:: Startup settings
+   :header-rows: 1
+
+   * - Parameters field
+     - Environment variable
+     - CLI option
+   * - max_concurrent_negotiations
+     - PYJABBER_NEGOTIATION_CONCURRENCY
+     - --negotiation_concurrency
+   * - max_pending_negotiations
+     - PYJABBER_NEGOTIATION_CAPACITY
+     - --negotiation_capacity
+   * - negotiation_timeout
+     - PYJABBER_NEGOTIATION_TIMEOUT
+     - --negotiation_timeout
+   * - fd_limit_target
+     - PYJABBER_FD_LIMIT_TARGET
+     - --fd_limit_target
+
+Concurrency and capacity must be positive integers, with capacity at least as
+large as concurrency. The timeout must be finite and positive. The existing
+connection_timeout setting controls inactivity separately.
+
+On Unix, the server attempts to raise the process soft FD limit to 16384 before
+creating workers and listeners. An existing higher limit is preserved and the
+hard limit is never changed. If the OS refuses, the effective limit is logged.
+Set fd_limit_target=None in Python, or 0 in any interface, to disable adjustment.
+Native Windows has no RLIMIT_NOFILE: FD adjustment is skipped, but the gate is
+still used. This does not imply unlimited sockets on Windows.
+
+These are startup protections, not a promise of unlimited established sessions.
+Each client still needs its own socket and memory; OS limits and available
+resources determine the maximum sustainable number of sessions. Client-side
+startup admission (for example in SPADE) reduces unnecessary server queueing.
+The server settings also apply when launched through ``spade run`` via the
+PYJABBER_* variables, or via ``xmpp_server_options`` for an embedded server.
