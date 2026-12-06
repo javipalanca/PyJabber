@@ -1,12 +1,22 @@
+import math
 import os
 import socket
 from typing import Dict, List, Optional, Tuple
 
-from attrs import define
+from attrs import define, field
 
 
 @define(frozen=True, slots=True)
 class Parameters:
+    """Server configuration, including bounded client negotiation.
+
+    Explicit startup arguments override PYJABBER_* environment variables, which
+    are read once when this object is constructed. Defaults are 100 concurrent
+    negotiations, 1024 active plus waiting negotiations, a 60-second deadline
+    including queueing, and a 16384 FD soft-limit target. None or zero disables
+    FD adjustment. These are not limits on established sessions.
+    """
+
     host: str = "localhost"
     client_port: int = 5222
     server_port: int = 5269
@@ -71,3 +81,41 @@ class Parameters:
             "extra": {"max-size": 5242880},
         },
     }
+
+    max_concurrent_negotiations: int = field(
+        factory=lambda: int(os.environ.get("PYJABBER_NEGOTIATION_CONCURRENCY", "100"))
+    )
+    max_pending_negotiations: int = field(
+        factory=lambda: int(os.environ.get("PYJABBER_NEGOTIATION_CAPACITY", "1024"))
+    )
+    negotiation_timeout: float = field(
+        factory=lambda: float(os.environ.get("PYJABBER_NEGOTIATION_TIMEOUT", "60"))
+    )
+    fd_limit_target: Optional[int] = field(
+        factory=lambda: int(os.environ.get("PYJABBER_FD_LIMIT_TARGET", "16384"))
+    )
+
+    def __attrs_post_init__(self):
+        """Validate startup settings resolved from arguments or the environment.
+
+        Raises:
+            ValueError: If concurrency/capacity is not a positive integer, the
+                timeout is not finite and positive, or the FD target is invalid.
+        """
+        for name in ("max_concurrent_negotiations", "max_pending_negotiations"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.max_pending_negotiations < self.max_concurrent_negotiations:
+            raise ValueError("max_pending_negotiations must be at least concurrency")
+        if (
+            isinstance(self.negotiation_timeout, bool)
+            or not isinstance(self.negotiation_timeout, (int, float))
+            or not math.isfinite(self.negotiation_timeout)
+            or self.negotiation_timeout <= 0
+        ):
+            raise ValueError("negotiation_timeout must be finite and positive")
+        if self.fd_limit_target is not None and (
+            type(self.fd_limit_target) is not int or self.fd_limit_target < 0
+        ):
+            raise ValueError("fd_limit_target must be a non-negative integer or None")

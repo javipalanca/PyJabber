@@ -510,6 +510,10 @@ class Presence(PresenceMixin, PresenceRemoteMixin):
         A client connection was closed (with or without an unavailable presence):
         forget that resource and, if it was available, tell the subscribers.
         """
+        # Authentication can succeed before the client binds a resource.
+        if jid.resource is None:
+            return
+
         resource_presence = await self._remove_present_online(jid)
         if (
             resource_presence

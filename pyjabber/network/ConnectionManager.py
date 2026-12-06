@@ -73,6 +73,23 @@ class ConnectionManager:
         except KeyError:
             logger.error(f"{peer} not present in the peer list")
 
+    async def remove_connection(self, peer: Peer) -> Optional[JID]:
+        """Remove a disconnected client and return its JID for presence cleanup.
+
+        Handle both an abrupt transport loss and a connection previously removed
+        by close. Repeated removal is safe and does not write to the transport.
+
+        Args:
+            peer: Address and port identifying the disconnected connection.
+
+        Returns:
+            The client's JID, or None if no JID is known or cleanup already ran.
+        """
+        async with self._lock:
+            client = self._peerList.pop(peer, None)
+            orphan = self._orphan_jids.pop(peer, None)
+            return client.jid if client is not None else orphan
+
     async def online(self, jid: JID):
         if jid.resource is None:
             raise ValueError("JID must have a resource")

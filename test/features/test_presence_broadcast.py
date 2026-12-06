@@ -179,6 +179,18 @@ async def test_lost_connection_of_an_available_resource_is_broadcast(setup):
     assert len(sent(b1)) == 2
 
 
+async def test_lost_connection_before_binding_preserves_other_resources(setup):
+    a, b1 = client(A1), client(B1)
+    service = setup({"a@localhost": {"b@localhost": "from"}}, [a, b1])
+    await service.feed(A1, presence())
+
+    # A second connection authenticated as a, but disconnected before binding.
+    await service._handle_lost_connection(JID(A1.bare()), None)
+
+    assert (await service._get_present_online(A1))["presence_type"] == PresenceType.AVAILABLE
+    assert sent(b1) == [(str(A1), "available")]
+
+
 async def test_subscription_request_to_an_offline_user_is_delivered_later(setup):
     a, b1 = client(A1), client(B1, online=False)
     service = setup({}, [a, b1])

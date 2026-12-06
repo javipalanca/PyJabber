@@ -41,7 +41,8 @@ async def test_connection_made(TransportProxy, make_parser, setup):
     make_parser.assert_called_once()
     make_parser().setFeature.assert_any_call(sax.handler.feature_namespaces, True)
     make_parser().setFeature.assert_any_call(sax.handler.feature_external_ges, False)
-    make_parser().setContentHandler.assert_called_once_with(parser())
+    make_parser().setContentHandler.assert_called_once_with(parser.return_value)
+    parser.assert_called_once_with(TransportProxy(), protocol, negotiation_gate=None)
     connection().connection.assert_called_once_with(
         mock_transport.get_extra_info(), TransportProxy()
     )
@@ -51,7 +52,7 @@ async def test_connection_lost(monkeypatch, setup):
     protocol, _, _, monitor = setup
     protocol._xml_parser = MagicMock()
     protocol._peer = ("127.0.0.1", 5000)
-    protocol._connection_manager.get_jid.return_value = JID("user@localhost/res")
+    protocol._connection_manager.remove_connection.return_value = JID("user@localhost/res")
 
     protocol.connection_lost(None)
     await asyncio.sleep(0)
@@ -59,7 +60,7 @@ async def test_connection_lost(monkeypatch, setup):
     monitor.cancel.assert_called()
     assert protocol._transport is None
     assert protocol._xml_parser is None
-    protocol._connection_manager.get_jid.assert_awaited_once_with(protocol._peer)
+    protocol._connection_manager.remove_connection.assert_awaited_once_with(protocol._peer)
     protocol._presence_manager.put_nowait.assert_called_once()
 
 
