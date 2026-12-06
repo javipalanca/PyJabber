@@ -1,6 +1,11 @@
 =======
 History
 =======
+Unreleased
+----------
+* Ignore presence cleanup for clients that disconnect after authentication but
+  before binding a resource, preserving any other sessions of the same user.
+
 0.5.1 (2026-12-05)
 ------------------
 * PubSub (XEP-0060): create and configure a node in one request (``<create/>`` with
