@@ -1,8 +1,8 @@
 =======
 History
 =======
-Unreleased
-----------
+0.5.2 (2026-12-07)
+------------------
 * Bound concurrent client negotiations (100), total active/queued negotiations
   (1024), and their combined queue/handshake deadline (60 seconds), configurable
   through Parameters, CLI options, and environment variables.
