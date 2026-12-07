@@ -1,4 +1,4 @@
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 __author__ = "Aaron Raya"
 __email__ = "aaron.raya.lopez@gmail.com"
 

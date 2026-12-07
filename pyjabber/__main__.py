@@ -218,6 +218,32 @@ config_defaults = load_config()
     count=True,
     help="Show verbose debug level: -v INFO -vv DEBUG, -vvv level TRACE, ",
 )
+@click.option(
+    "--negotiation_concurrency",
+    "max_concurrent_negotiations",
+    type=click.IntRange(min=1),
+    envvar="PYJABBER_NEGOTIATION_CONCURRENCY",
+    help="Concurrent client negotiations (default: 100).",
+)
+@click.option(
+    "--negotiation_capacity",
+    "max_pending_negotiations",
+    type=click.IntRange(min=1),
+    envvar="PYJABBER_NEGOTIATION_CAPACITY",
+    help="Active plus queued client negotiations (default: 1024).",
+)
+@click.option(
+    "--negotiation_timeout",
+    type=float,
+    envvar="PYJABBER_NEGOTIATION_TIMEOUT",
+    help="Seconds for queueing plus negotiation (default: 60).",
+)
+@click.option(
+    "--fd_limit_target",
+    type=click.IntRange(min=0),
+    envvar="PYJABBER_FD_LIMIT_TARGET",
+    help="Target soft FD limit; 0 disables adjustment (default: 16384).",
+)
 @click.option("--log_path", type=str, help="Path to log dumpfile")
 @click.option("--debug", "-D", is_flag=True, help="Enables debug mode in Asyncio")
 @click.option("--force", "-f", is_flag=True, help="Runs without waiting confirmation")
@@ -241,6 +267,10 @@ def main(
     log_path,
     debug,
     force,
+    max_concurrent_negotiations,
+    max_pending_negotiations,
+    negotiation_timeout,
+    fd_limit_target,
 ):
     if database_purge and not force:
         click.confirm(
@@ -278,7 +308,14 @@ def main(
     logging.getLogger("sqlalchemy.engine").setLevel(logging.NOTSET)
     logging.getLogger("alembic").setLevel(logging.NOTSET)
 
+    startup_options = {
+        "max_concurrent_negotiations": max_concurrent_negotiations,
+        "max_pending_negotiations": max_pending_negotiations,
+        "negotiation_timeout": negotiation_timeout,
+        "fd_limit_target": fd_limit_target,
+    }
     param = Parameters(
+        **{key: value for key, value in startup_options.items() if value is not None},
         host=host,
         client_port=client_port,
         server_port=server_port,

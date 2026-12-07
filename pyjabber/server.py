@@ -13,6 +13,7 @@ from pyjabber.db.database import DB
 from pyjabber.features.presence.PresenceFeature import Presence
 from pyjabber.http_server import HttpServer
 from pyjabber.network import CertGenerator
+from pyjabber.network.NegotiationGate import NegotiationGate
 from pyjabber.network.protocols.XMLProtocol import XMLProtocol
 from pyjabber.plugins.roster.Roster import Roster
 from pyjabber.plugins.xep_0060.xep_0060 import PubSub
@@ -23,6 +24,7 @@ from pyjabber.queues.workers.MessageQueueWorker import queue_worker
 from pyjabber.queues.workers.ServerConnectionWorker import server_connection_worker
 from pyjabber.server_parameters import Parameters
 from pyjabber.utils import paths
+from pyjabber.utils.resources import ensure_file_descriptor_limit
 from pyjabber.utils.ServerUtils import setup_query_local_ip
 from pyjabber.webpage.adminPage import api_adminpage_app
 
@@ -37,7 +39,26 @@ class Server:
         for ``localhost`` with the default parameters.
     """
 
-    def __init__(self, param: Parameters = Parameters()):
+    def __init__(self, param: Optional[Parameters] = None):
+        """Prepare the server resources, certificates, and protocol configuration.
+
+        Attempt to raise the process file descriptor limit before creating worker
+        processes or network listeners. Share one negotiation gate across incoming
+        client connections. Listeners are opened by start.
+
+        Args:
+            param: Configuration of the XMPP server and its enabled services.
+
+        Raises:
+            SystemExit: If the certificate or trust configuration is invalid.
+        """
+        param = param if param is not None else Parameters()
+        ensure_file_descriptor_limit(param.fd_limit_target)
+        self._negotiation_gate = NegotiationGate(
+            concurrent=param.max_concurrent_negotiations,
+            pending=param.max_pending_negotiations,
+            timeout=param.negotiation_timeout,
+        )
         # Server
         self._host = param.host
         self._public_ip = setup_query_local_ip()
@@ -245,6 +266,7 @@ class Server:
                     lambda: XMLProtocol(
                         namespace="jabber:client",
                         connection_timeout=self._connection_timeout,
+                        negotiation_gate=self._negotiation_gate,
                     ),
                     host=self._listen_addresses(),
                     port=self._client_port,

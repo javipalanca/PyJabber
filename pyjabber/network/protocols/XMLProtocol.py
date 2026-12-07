@@ -46,9 +46,23 @@ class XMLProtocol(asyncio.Protocol):
         "_logger_tag",
         "_server_incoming",
         "_task_set",
+        "_negotiation_gate",
     )
 
-    def __init__(self, namespace, connection_timeout):
+    def __init__(self, namespace, connection_timeout, negotiation_gate=None):
+        """Initialize an incoming client or server protocol.
+
+        Args:
+            namespace: Stream namespace, either jabber:client or jabber:server.
+            connection_timeout: Maximum inactivity in seconds before closing a
+                connection. A false value disables inactivity monitoring.
+            negotiation_gate: Shared limiter for incoming client negotiations.
+                None leaves negotiation admission unbounded by this protocol.
+
+        Raises:
+            ValueError: If namespace is not a supported XMPP stream namespace.
+        """
+        self._negotiation_gate = negotiation_gate
         if namespace not in ["jabber:server", "jabber:client"]:
             raise ValueError('Namespace must be "jabber:server" or "jabber:client')
 
@@ -80,11 +94,10 @@ class XMLProtocol(asyncio.Protocol):
         return self._xmlns
 
     def connection_made(self, transport):
-        """
-        Called when a client or another server opens a TCP connection
+        """Initialize parsing and register a newly accepted TCP connection.
 
-        :param transport: The transport object for the connection
-        :type transport: asyncio.Transport
+        Args:
+            transport: Transport provided by the event loop for the new connection.
         """
         self._peer = transport.get_extra_info("peername")
         logger.info(
@@ -117,18 +130,24 @@ class XMLProtocol(asyncio.Protocol):
                 )
             )
         else:
-            self._xml_parser.setContentHandler(XMLParser(self._transport, self))
+            self._xml_parser.setContentHandler(
+                XMLParser(
+                    self._transport, self, negotiation_gate=self._negotiation_gate
+                )
+            )
 
             asyncio.create_task(
                 self._connection_manager.connection(self._peer, self._transport)
             )
 
     def connection_lost(self, exc):
-        """
-        Called when a client or another server closes a TCP connection
+        """Cancel stream processing and schedule connection and presence cleanup.
 
-        :param exc: Exception that caused the connection to close
-        :type exc: Exception
+        A client is removed from the connection registry even when it did not send
+        a closing stream tag. Repeated callbacks do not repeat cleanup.
+
+        Args:
+            exc: Exception causing the connection loss, or None for a normal close.
         """
         if self._timeout_flag:
             return
@@ -136,6 +155,8 @@ class XMLProtocol(asyncio.Protocol):
         logger.info(f"Connection lost <{self._peer}>: Reason {exc or ''}")
 
         self._transport = None
+        if self._xml_parser is None:
+            return
         self._xml_parser.getContentHandler().cancel_queue_bridge()
         self._xml_parser = None
         if self._timeout_monitor:
@@ -151,7 +172,9 @@ class XMLProtocol(asyncio.Protocol):
             task.add_done_callback(self._task_set.discard)
 
         else:
-            task_jid = asyncio.create_task(self._connection_manager.get_jid(self._peer))
+            task_jid = asyncio.create_task(
+                self._connection_manager.remove_connection(self._peer)
+            )
             self._task_set.add(task_jid)
             task_jid.add_done_callback(self._task_set.discard)
             task_jid.add_done_callback(self._presence_connection_closed_jid_callback)

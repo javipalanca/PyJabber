@@ -1,6 +1,18 @@
 =======
 History
 =======
+0.5.2 (2026-12-07)
+------------------
+* Bound concurrent client negotiations (100), total active/queued negotiations
+  (1024), and their combined queue/handshake deadline (60 seconds), configurable
+  through Parameters, CLI options, and environment variables.
+* Automatically request a 16384 soft FD limit on Unix without changing the hard
+  limit; configurable or disabled with PYJABBER_FD_LIMIT_TARGET.
+* Remove abruptly disconnected clients from the connection registry and close
+  rejected or failed negotiations without leaving stale sessions.
+* Ignore presence cleanup for clients that disconnect after authentication but
+  before binding a resource, preserving any other sessions of the same user.
+
 0.5.1 (2026-12-05)
 ------------------
 * PubSub (XEP-0060): create and configure a node in one request (``<create/>`` with
