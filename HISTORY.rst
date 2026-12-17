@@ -1,6 +1,15 @@
 =======
 History
 =======
+Unreleased
+----------
+* Connections still open when the program ends no longer print
+  ``RuntimeError: Event loop is closed`` and ``Task was destroyed but it is pending!``
+  at exit: the inactivity timer of a stream is cancelled safely after the loop is
+  closed.
+* The inactivity timer is a ``call_later`` handle: receiving data no longer creates and
+  cancels an asyncio task for every chunk.
+
 0.5.2 (2026-12-07)
 ------------------
 * Bound concurrent client negotiations (100), total active/queued negotiations
